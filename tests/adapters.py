@@ -4,6 +4,7 @@ import os
 from collections.abc import Iterable
 from typing import IO, Any, BinaryIO
 
+from IPython.core.interactiveshell import NoOpContext
 import numpy.typing as npt
 import torch
 from jaxtyping import Bool, Float, Int
@@ -559,7 +560,8 @@ def get_tokenizer(
     Returns:
         A BPE tokenizer that uses the provided vocab, merges, and special tokens.
     """
-    raise NotImplementedError
+    from cs336_basics.bpe_tokenlizer import BPETokenlizer, FastBPETokenlizer
+    return FastBPETokenlizer(vocab, merges, special_tokens)
 
 
 def run_train_bpe(
@@ -589,4 +591,8 @@ def run_train_bpe(
                 representing that <token1> was merged with <token2>.
                 Merges are ordered by order of creation.
     """
-    raise NotImplementedError
+    from cs336_basics.bpe_tokenlizer import BPETokenlizer, FastBPETokenlizer
+    bpe_tokenlizer = FastBPETokenlizer(None, None, None)
+
+    return bpe_tokenlizer.train_bpe(input_path, vocab_size, special_tokens)
+     
