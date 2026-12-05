@@ -1,6 +1,7 @@
 import torch
 import torch.nn as nn
 import math
+import einops
 import numpy as np
 from einops import rearrange, einsum
 from torch import Tensor
@@ -63,3 +64,34 @@ class Embedding(nn.Module):
       Return tensor dimension should be [B, L, embedding_dim]
     """
     return self.embedding_matrix[token_ids]
+
+
+class RMSNorm(nn.Module):
+  def __init__(self, d_model: int, eps: float = 1e-5, device=None, dtype=None) -> None:
+    """Construct the RMSNorm module.
+      Args:
+        d_model: int  Hidden dimension of the model
+        eps: float = 1e-5  Epsilon value for numerical stability
+        device: torch.device | None = None  Device to store the parameters on
+        dtype: torch.dtype | None = None  Data type of the parameters
+    """
+    super().__init__()
+    self.d_model = d_model
+    self.eps = eps
+    self.weight = nn.Parameter(torch.ones(d_model))
+
+  def forward(self, x: torch.Tensor) -> torch.Tensor:
+    """ Upcast the input to torch.float32 to prevent overflow
+      Return tensor dimension should be [B, L, d_model]
+    """
+    in_dtype = x.dtype
+    x = x.to(torch.float32)
+    """
+    rms = torch.rsqrt(einops.reduce(
+        einsum(x, x, "... d_model, ... d_model -> ... d_model"),
+        "... d_model -> ... 1", "mean") + self.eps)
+    """
+    rms = torch.rsqrt(x.pow(2).mean(dim=-1, keepdim=True) + self.eps)
+    output = x * rms * self.weight
+    return output.to(in_dtype)
+
