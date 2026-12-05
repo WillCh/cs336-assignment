@@ -9,7 +9,9 @@ import numpy.typing as npt
 import torch
 from jaxtyping import Bool, Float, Int
 from torch import Tensor
-
+from cs336_basics.bpe_tokenlizer import BPETokenlizer, FastBPETokenlizer
+from cs336_basics.layers import Linear
+from torch.nn.modules import linear
 
 def run_linear(
     d_in: int,
@@ -29,8 +31,9 @@ def run_linear(
     Returns:
         Float[Tensor, "... d_out"]: The transformed output of your linear module.
     """
-
-    raise NotImplementedError
+    linear_layer = Linear(d_in, d_out)
+    linear_layer.set_weights(weights)
+    return linear_layer(in_features)
 
 
 def run_embedding(
@@ -560,7 +563,6 @@ def get_tokenizer(
     Returns:
         A BPE tokenizer that uses the provided vocab, merges, and special tokens.
     """
-    from cs336_basics.bpe_tokenlizer import BPETokenlizer, FastBPETokenlizer
     return FastBPETokenlizer(vocab, merges, special_tokens)
 
 
@@ -591,7 +593,6 @@ def run_train_bpe(
                 representing that <token1> was merged with <token2>.
                 Merges are ordered by order of creation.
     """
-    from cs336_basics.bpe_tokenlizer import BPETokenlizer, FastBPETokenlizer
     bpe_tokenlizer = FastBPETokenlizer(None, None, None)
 
     return bpe_tokenlizer.train_bpe(input_path, vocab_size, special_tokens)
