@@ -10,7 +10,7 @@ import torch
 from jaxtyping import Bool, Float, Int
 from torch import Tensor
 from cs336_basics.bpe_tokenlizer import BPETokenlizer, FastBPETokenlizer
-from cs336_basics.layers import Linear, Embedding, RMSNorm
+from cs336_basics.layers import Linear, Embedding, RMSNorm, PositionwiseSwiGLUFF
 from torch.nn.modules import linear
 
 def run_linear(
@@ -88,8 +88,10 @@ def run_swiglu(
     # swiglu.w1.weight.data = w1_weight
     # swiglu.w2.weight.data = w2_weight
     # swiglu.w3.weight.data = w3_weight
-    raise NotImplementedError
-
+    positionwise_swiglu_ff = PositionwiseSwiGLUFF(d_model, d_ff)
+    positionwise_swiglu_ff.load_state_dict(
+      {"weight_1": w1_weight, "weight_2": w2_weight, "weight_3": w3_weight})
+    return positionwise_swiglu_ff(in_features)
 
 def run_scaled_dot_product_attention(
     Q: Float[Tensor, " ... queries d_k"],

@@ -95,3 +95,34 @@ class RMSNorm(nn.Module):
     output = x * rms * self.weight
     return output.to(in_dtype)
 
+
+class PositionwiseSwiGLUFF(nn.Module):
+  """FFN(𝑥) = SwiGLU(𝑥, 𝑊1, 𝑊2, 𝑊3) = 𝑊2(SiLU(𝑊1𝑥) ⊙ 𝑊3𝑥)
+  """
+  def __init__(self, d_model: int, d_ff: int, device=None, dtype=None) -> None:
+    super().__init__()
+    self.d_model = d_model
+    self.d_ff = d_ff # math.ceil(8.0 / 3 * d_model)
+    self.weight_1 = nn.Parameter(
+        torch.empty(self.d_ff, d_model, device=device, dtype=dtype))
+    self.weight_2 = nn.Parameter(
+        torch.empty(d_model, self.d_ff, device=device, dtype=dtype))
+    self.weight_3 = nn.Parameter(
+        torch.empty(self.d_ff, d_model, device=device, dtype=dtype))
+
+    # Init the params
+    std = np.sqrt(2.0 / (self.d_ff + d_model))
+    torch.nn.init.trunc_normal_(
+        self.weight_1, mean=0.0, std=std, a=-3.0*std, b=3.0*std, generator=None)
+    torch.nn.init.trunc_normal_(
+        self.weight_2, mean=0.0, std=std, a=-3.0*std, b=3.0*std, generator=None)
+    torch.nn.init.trunc_normal_(
+        self.weight_3, mean=0.0, std=std, a=-3.0*std, b=3.0*std, generator=None)
+
+
+  def forward(self, x: torch.Tensor) -> torch.Tensor:
+    gate_input = einsum(x, self.weight_1, "... d_model, d_ff d_model -> ... d_ff")
+    silu = gate_input / (1 + torch.exp(-1.0 * gate_input))
+    signal_input = einsum(x, self.weight_3, "... d_model, d_ff d_model -> ... d_ff")
+    gate_output = einsum(silu, signal_input, "... d_ff, ... d_ff -> ... d_ff")
+    return einsum(gate_output, self.weight_2, "... d_ff, d_model d_ff -> ... d_model")
