@@ -4,7 +4,7 @@ import math
 import numpy as np
 from einops import rearrange, einsum
 from torch import Tensor
-from jaxtyping import Bool, Float, Int
+from jaxtyping import Bool, Float, Int, Int64
 
 
 class Linear(nn.Module):
@@ -33,3 +33,33 @@ class Linear(nn.Module):
     """
     return einsum(
         x, self.weight, "... in_features, out_features in_features -> ... out_features")
+
+
+
+class Embedding(nn.Module):
+  def __init__(
+      self, num_embeddings: int, embedding_dim: int,
+      device:torch.device | None = None,
+      dtype: torch.dtype | None = None) -> None:
+    """Construct an embedding module.
+      Args:
+        num_embeddings: int  Size of the vocabulary
+        embedding_dim: int  Dimension of the embedding vectors, i.e., 𝑑model
+        device: torch.device | None = None  Device to store the parameters on
+        dtype: torch.dtype | None = None  Data type of the parameters
+    """
+    super().__init__()
+    self.vocab_size = num_embeddings
+    self.embedding_dim = embedding_dim
+    self.embedding_matrix = nn.Parameter(
+        torch.empty(num_embeddings, embedding_dim, device=device, dtype=dtype))
+    torch.nn.init.trunc_normal_(
+        self.embedding_matrix, mean=0.0, std=1.0, a=-3.0, b=3.0, generator=None)
+
+  def forward(
+      self,
+      token_ids: Int64[Tensor, "batch sequence"]) -> Float[Tensor, "batch sequence d_model"]:
+    """
+      Return tensor dimension should be [B, L, embedding_dim]
+    """
+    return self.embedding_matrix[token_ids]

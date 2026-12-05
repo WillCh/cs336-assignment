@@ -10,7 +10,7 @@ import torch
 from jaxtyping import Bool, Float, Int
 from torch import Tensor
 from cs336_basics.bpe_tokenlizer import BPETokenlizer, FastBPETokenlizer
-from cs336_basics.layers import Linear
+from cs336_basics.layers import Linear, Embedding
 from torch.nn.modules import linear
 
 def run_linear(
@@ -54,8 +54,9 @@ def run_embedding(
     Returns:
         Float[Tensor, "... d_model"]: Batch of embeddings returned by your Embedding layer.
     """
-
-    raise NotImplementedError
+    emb_layer = Embedding(num_embeddings=vocab_size, embedding_dim=d_model)
+    emb_layer.load_state_dict({"embedding_matrix": weights})
+    return emb_layer(token_ids)
 
 
 def run_swiglu(
