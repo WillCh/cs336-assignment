@@ -10,7 +10,7 @@ import torch
 from jaxtyping import Bool, Float, Int
 from torch import Tensor
 from cs336_basics.bpe_tokenlizer import BPETokenlizer, FastBPETokenlizer
-from cs336_basics.layers import Linear, Embedding, RMSNorm, PositionwiseSwiGLUFF
+from cs336_basics.layers import Linear, Embedding, RMSNorm, PositionwiseSwiGLUFF, RotaryPositionalEmbedding
 from torch.nn.modules import linear
 
 def run_linear(
@@ -207,7 +207,8 @@ def run_rope(
     Returns:
         Float[Tensor, " ... sequence_length d_k"]: Tensor with RoPEd input.
     """
-    raise NotImplementedError
+    rope_layer = RotaryPositionalEmbedding(theta, d_k, max_seq_len)
+    return rope_layer(in_query_or_key, token_positions)
 
 
 def run_transformer_block(

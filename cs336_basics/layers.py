@@ -126,3 +126,53 @@ class PositionwiseSwiGLUFF(nn.Module):
     signal_input = einsum(x, self.weight_3, "... d_model, d_ff d_model -> ... d_ff")
     gate_output = einsum(silu, signal_input, "... d_ff, ... d_ff -> ... d_ff")
     return einsum(gate_output, self.weight_2, "... d_ff, d_model d_ff -> ... d_model")
+
+
+
+class RotaryPositionalEmbedding(nn.Module):
+  """Rotary Position Embeddings layer. The rotation angle for token position at
+    i's k index is 2d vectors by the angle 𝜃𝑖,𝑘 = 𝑖 / Θ^{(2𝑘−2)/𝑑} for 𝑘 ∈ {1, …, 𝑑/2} and some
+    constant Θ. d is the token dimension.
+  """
+  def __init__(self, theta: float, d_k: int, max_seq_len: int, device=None) -> None:
+    """Construct the RoPE module and create buffers if needed.
+      Args:
+        theta: float  Θ value for the RoPE
+        d_k: int  dimension of query and key vectors
+        max_seq_len: int  Maximum sequence length that will be input
+        device: torch.device | None = None  Device to store the buffer on
+    """
+    super().__init__()
+    self.theta = theta
+    self.d_k = d_k
+    self.max_seq_len = max_seq_len
+
+    # Init the rotation angles for each dimension
+    power = torch.arange(0, d_k, 2, device=device, dtype=torch.float32) / d_k
+    inv_theta = 1.0 / (theta ** power) # shape is [dk/2]
+
+    # Generate i,k rotation matrix, whose shape is [max_seq_len, dk/2]
+    position_idx = torch.arange(max_seq_len, device=device, dtype=torch.float32)
+    rotation_angle = einsum(
+        position_idx, inv_theta, "max_seq_len, dk_2 -> max_seq_len dk_2")
+    self.register_buffer("cos_cached", rotation_angle.cos(), persistent=False)
+    self.register_buffer("sin_cached", rotation_angle.sin(), persistent=False)
+
+  def forward(self, x: torch.Tensor, token_positions: torch.Tensor) -> torch.Tensor:
+    """
+    Args:
+        x: whose dimension is (..., seq_len, d_k)
+        token_positions: whose dimension is (..., seq_len) is the absolute position of each Token
+
+    Returns:
+        tensor after rotation whose shape is (..., seq_len, d_k)
+    """
+    x_even = x[..., 0::2]
+    x_odd = x[..., 1::2]
+    cos_val = self.cos_cached[token_positions].to(device=x.device, dtype=x.dtype)
+    sin_val = self.sin_cached[token_positions].to(device=x.device, dtype=x.dtype)
+    x_even_new = x_even * cos_val - x_odd * sin_val
+    x_odd_new = x_even * sin_val + x_odd * cos_val
+
+    # after stack the shape is [..., seq_len, d_k / 2, 2]
+    return torch.stack([x_even_new, x_odd_new], dim=-1).flatten(-2)
