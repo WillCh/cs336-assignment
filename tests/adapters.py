@@ -10,7 +10,7 @@ import torch
 from jaxtyping import Bool, Float, Int
 from torch import Tensor
 from cs336_basics.bpe_tokenlizer import BPETokenlizer, FastBPETokenlizer
-from cs336_basics.layers import Linear, Embedding, RMSNorm, PositionwiseSwiGLUFF, RotaryPositionalEmbedding, MultiHeadSelfAttention, TransformerBlock
+from cs336_basics.layers import Linear, Embedding, RMSNorm, PositionwiseSwiGLUFF, RotaryPositionalEmbedding, MultiHeadSelfAttention, TransformerBlock, TransformerLM
 from cs336_basics.utils import softmax, scaled_dot_product_attention
 from torch.nn.modules import linear
 
@@ -378,7 +378,12 @@ def run_transformer_lm(
         Float[Tensor, "batch_size sequence_length vocab_size"]: Tensor with the predicted unnormalized
         next-word distribution for each token.
     """
-    raise NotImplementedError
+    transformer = TransformerLM(
+      vocab_size=vocab_size, context_length=context_length,
+      num_layers=num_layers, d_model=d_model, num_heads=num_heads, d_ff=d_ff,
+      rope_theta=rope_theta)
+    transformer.reset_params(weights)
+    return transformer(in_indices)
 
 
 def run_rmsnorm(

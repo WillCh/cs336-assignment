@@ -370,3 +370,172 @@ class TransformerBlock(nn.Module):
         "weight_3":weights["ffn.w3.weight"]
     })
 
+  def reset_params2(
+      self, q_proj: Tensor, k_proj: Tensor, v_proj: Tensor, 
+      output_proj: Tensor, ln1_weight: Tensor, ln2_weight: Tensor,
+      ffn_w1: Tensor, ffn_w2: Tensor, ffn_w3: Tensor) -> None:
+    """
+      Args:
+        - `attn.q_proj.weight`
+            The query projections for all `num_heads` attention heads.
+            Shape is (d_model, d_model).
+            The rows are ordered by matrices of shape (num_heads, d_k),
+            so `attn.q_proj.weight == torch.cat([q_heads.0.weight, ..., q_heads.N.weight], dim=0)`.
+        - `attn.k_proj.weight`
+            The key projections for all `num_heads` attention heads.
+            Shape is (d_model, d_model).
+            The rows are ordered by matrices of shape (num_heads, d_k),
+            so `attn.k_proj.weight == torch.cat([k_heads.0.weight, ..., k_heads.N.weight], dim=0)`.
+        - `attn.v_proj.weight`
+            The value projections for all `num_heads` attention heads.
+            Shape is (d_model, d_model).
+            The rows are ordered by matrices of shape (num_heads, d_v),
+            so `attn.v_proj.weight == torch.cat([v_heads.0.weight, ..., v_heads.N.weight], dim=0)`.
+        - `attn.output_proj.weight`
+            Weight of the multi-head self-attention output projection
+            Shape is (d_model, d_model).
+        - `ln1.weight`
+            Weights of affine transform for the first RMSNorm
+            applied in the transformer block.
+            Shape is (d_model,).
+        - `ffn.w1.weight`
+            Weight of the first linear transformation in the FFN.
+            Shape is (d_ff, d_model).
+        - `ffn.w2.weight`
+            Weight of the second linear transformation in the FFN.
+            Shape is (d_model, d_ff).
+        - `ffn.w3.weight`
+            Weight of the third linear transformation in the FFN.
+            Shape is (d_ff, d_model).
+        - `ln2.weight`
+            Weights of affine transform for the second RMSNorm
+            applied in the transformer block.
+            Shape is (d_model,).
+    """
+    self.rms_norm_attention.load_state_dict({"weight": ln1_weight})
+    self.rms_norm_ff.load_state_dict({"weight": ln2_weight})
+    self.multi_heads_attention.reset_params(
+        q_proj, k_proj, v_proj, output_proj
+    )
+    self.swi_glu_ff.load_state_dict({
+        "weight_1": ffn_w1,
+        "weight_2": ffn_w2,
+        "weight_3": ffn_w3
+    })
+
+
+class TransformerLM(nn.Module):
+  """𝑦 = 𝑥 + MultiHeadSelfAttention(RMSNorm(𝑥))
+  """
+  def __init__(
+      self, vocab_size: int, context_length: int, num_layers: int,
+      d_model: int, num_heads: int, d_ff: int, rope_theta: float) -> None:
+    """
+      Args:
+        vocab_size: int The size of the vocabulary, necessary for determining the
+          dimensionality of the token embedding matrix.
+        context_length: int The maximum context length, necessary for determining
+          the dimensionality of the RoPE sin and cos buffer.
+        num_layers: int The number of Transformer blocks to use.
+        d_model (int): The dimensionality of the model embeddings and sublayer outputs.
+        num_heads (int): Number of heads to use in multi-headed attention. `d_model` must be
+          evenly divisible by `num_heads`.
+        d_ff (int): Dimensionality of the feed-forward inner layer.
+        rope_theta (float): The RoPE $\\Theta$ parameter.
+    """
+    super().__init__()
+    self.vocab_size = vocab_size
+    self.max_token_len = context_length
+    self.num_layers = num_layers
+    self.d_model = d_model
+    self.num_heads = num_heads
+    self.d_ff = d_ff
+    self.rope_theta = rope_theta
+
+    self.embedding = Embedding(vocab_size, d_model)
+    self.transformer_blocks = nn.ModuleList([
+        TransformerBlock(
+            d_model, num_heads, d_ff, context_length, apply_rope=True,
+            theta=rope_theta) for i in range(num_layers)])
+    self.output_norm = RMSNorm(d_model)
+    self.output_projection = Linear(d_model, vocab_size)
+    
+  def forward(
+      self, in_indices: Int[Tensor, " batch_size sequence_length"]
+  ) -> Float[Tensor, " batch_size sequence_length vocab_size"]:
+    x = self.embedding(in_indices)
+    for transformer_block in self.transformer_blocks:
+      x = transformer_block(x)
+    x = self.output_norm(x)
+    # x shape is [batch_size seq_len d_model]
+    x = self.output_projection(x)
+    # x shape is [batch_size seq_len vocab_size]
+    return x
+
+  def reset_params(
+      self, weights: Dict) -> None:
+    """
+      Args:
+        weights (dict[str, Tensor]):
+            State dict of our reference implementation. {num_layers} refers to an
+            integer between `0` and `num_layers - 1` (the layer index).
+            The keys of this dictionary are:
+            - `token_embeddings.weight`
+                Token embedding matrix. Shape is (vocab_size, d_model).
+            - `layers.{num_layers}.attn.q_proj.weight`
+                The query projections for all `num_heads` attention heads.
+                Shape is (num_heads * (d_model / num_heads), d_model).
+                The rows are ordered by matrices of shape (num_heads, d_k),
+                so `attn.q_proj.weight == torch.cat([q_heads.0.weight, ..., q_heads.N.weight], dim=0)`.
+            - `layers.{num_layers}.attn.k_proj.weight`
+                The key projections for all `num_heads` attention heads.
+                Shape is (num_heads * (d_model / num_heads), d_model).
+                The rows are ordered by matrices of shape (num_heads, d_k),
+                so `attn.k_proj.weight == torch.cat([k_heads.0.weight, ..., k_heads.N.weight], dim=0)`.
+            - `layers.{num_layers}.attn.v_proj.weight`
+                The value projections for all `num_heads` attention heads.
+                Shape is (num_heads * (d_model / num_heads), d_model).
+                The rows are ordered by matrices of shape (num_heads, d_v),
+                so `attn.v_proj.weight == torch.cat([v_heads.0.weight, ..., v_heads.N.weight], dim=0)`.
+            - `layers.{num_layers}.attn.output_proj.weight`
+                Weight of the multi-head self-attention output projection
+                Shape is ((d_model / num_heads) * num_heads, d_model).
+            - `layers.{num_layers}.ln1.weight`
+                Weights of affine transform for the first RMSNorm
+                applied in the transformer block.
+                Shape is (d_model,).
+            - `layers.{num_layers}.ffn.w1.weight`
+                Weight of the first linear transformation in the FFN.
+                Shape is (d_ff, d_model).
+            - `layers.{num_layers}.ffn.w2.weight`
+                Weight of the second linear transformation in the FFN.
+                Shape is (d_model, d_ff).
+            - `layers.{num_layers}.ffn.w3.weight`
+                Weight of the third linear transformation in the FFN.
+                Shape is (d_ff, d_model).
+            - `layers.{num_layers}.ln2.weight`
+                Weights of affine transform for the second RMSNorm
+                applied in the transformer block.
+                Shape is (d_model,).
+            - `ln_final.weight`
+                Weights of affine transform for RMSNorm applied to the output of the final transformer block.
+                Shape is (d_model, ).
+            - `lm_head.weight`
+                Weights of the language model output embedding.
+                Shape is (vocab_size, d_model).
+    """
+    self.embedding.load_state_dict({"embedding_matrix": weights["token_embeddings.weight"]})
+    self.output_norm.load_state_dict({"weight": weights["ln_final.weight"]})
+    self.output_projection.load_state_dict({"weight": weights["lm_head.weight"]})
+    for i in range(self.num_layers):
+      self.transformer_blocks[i].reset_params2(
+          weights[f"layers.{i}.attn.q_proj.weight"],
+          weights[f"layers.{i}.attn.k_proj.weight"],
+          weights[f"layers.{i}.attn.v_proj.weight"],
+          weights[f"layers.{i}.attn.output_proj.weight"],
+          weights[f"layers.{i}.ln1.weight"],
+          weights[f"layers.{i}.ln2.weight"],
+          weights[f"layers.{i}.ffn.w1.weight"],
+          weights[f"layers.{i}.ffn.w2.weight"],
+          weights[f"layers.{i}.ffn.w3.weight"])
+
