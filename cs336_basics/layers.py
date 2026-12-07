@@ -7,6 +7,7 @@ from einops import rearrange, einsum
 from torch import Tensor
 from jaxtyping import Bool, Float, Int, Int64
 from cs336_basics.utils import softmax, scaled_dot_product_attention
+from typing import Dict
 
 
 class Linear(nn.Module):
@@ -274,3 +275,98 @@ class MultiHeadSelfAttention(nn.Module):
     self.linear_k.set_weights(k_proj_weight)
     self.linear_v.set_weights(v_proj_weight)
     self.linear_o.set_weights(o_proj_weight)
+
+
+class TransformerBlock(nn.Module):
+  """𝑦 = 𝑥 + MultiHeadSelfAttention(RMSNorm(𝑥))
+  """
+
+  def __init__(
+      self, d_model: int, num_heads: int, d_ff: int,
+      max_seq_len: int=2048, apply_rope: bool = True, 
+      theta: float = 10000) -> None:
+    """
+      Args:
+        d_model: int Dimensionality of the Transformer block inputs.
+        num_heads: int Number of heads to use in multi-head self-attention.
+        d_ff: int Dimensionality of the position-wise feed-forward inner layer.
+        max_seq_len: int The max seq length, which is used for rope.
+        apply_rope: bool whether apply rope for the input q and k.
+        theta: float The base of the rope ratation angle.
+    """
+    super().__init__()
+    self.d_model = d_model
+    self.num_heads = num_heads
+    self.d_ff = d_ff
+
+    # Init the layers
+    self.rms_norm_attention = RMSNorm(d_model)
+    self.rms_norm_ff = RMSNorm(d_model)
+    self.multi_heads_attention = MultiHeadSelfAttention(
+      d_model, num_heads, max_seq_len, apply_rope, theta)
+    self.swi_glu_ff = PositionwiseSwiGLUFF(d_model, d_ff)
+
+  def forward(
+      self, in_features: Float[Tensor, "batch sequence_length d_model"]
+      ) -> Float[Tensor, "batch sequence_length d_model"]:
+    x = in_features + self.multi_heads_attention(self.rms_norm_attention(in_features))
+    return x + self.swi_glu_ff(self.rms_norm_ff(x))
+
+  
+  def reset_params(
+      self, weights: Dict) -> None:
+    """
+      Args:
+        weights (dict[str, Tensor]):
+            State dict of our reference implementation.
+            The keys of this dictionary are:
+            - `attn.q_proj.weight`
+                The query projections for all `num_heads` attention heads.
+                Shape is (d_model, d_model).
+                The rows are ordered by matrices of shape (num_heads, d_k),
+                so `attn.q_proj.weight == torch.cat([q_heads.0.weight, ..., q_heads.N.weight], dim=0)`.
+            - `attn.k_proj.weight`
+                The key projections for all `num_heads` attention heads.
+                Shape is (d_model, d_model).
+                The rows are ordered by matrices of shape (num_heads, d_k),
+                so `attn.k_proj.weight == torch.cat([k_heads.0.weight, ..., k_heads.N.weight], dim=0)`.
+            - `attn.v_proj.weight`
+                The value projections for all `num_heads` attention heads.
+                Shape is (d_model, d_model).
+                The rows are ordered by matrices of shape (num_heads, d_v),
+                so `attn.v_proj.weight == torch.cat([v_heads.0.weight, ..., v_heads.N.weight], dim=0)`.
+            - `attn.output_proj.weight`
+                Weight of the multi-head self-attention output projection
+                Shape is (d_model, d_model).
+            - `ln1.weight`
+                Weights of affine transform for the first RMSNorm
+                applied in the transformer block.
+                Shape is (d_model,).
+            - `ffn.w1.weight`
+                Weight of the first linear transformation in the FFN.
+                Shape is (d_ff, d_model).
+            - `ffn.w2.weight`
+                Weight of the second linear transformation in the FFN.
+                Shape is (d_model, d_ff).
+            - `ffn.w3.weight`
+                Weight of the third linear transformation in the FFN.
+                Shape is (d_ff, d_model).
+            - `ln2.weight`
+                Weights of affine transform for the second RMSNorm
+                applied in the transformer block.
+                Shape is (d_model,).
+    """
+    self.rms_norm_attention.load_state_dict({"weight": weights["ln1.weight"]})
+    self.rms_norm_ff.load_state_dict({"weight": weights["ln2.weight"]})
+    self.multi_heads_attention.reset_params(
+        weights["attn.q_proj.weight"],
+        weights["attn.k_proj.weight"],
+        weights["attn.v_proj.weight"],
+        weights["attn.output_proj.weight"]
+    )
+    self.swi_glu_ff.load_state_dict({
+        "weight_1":weights["ffn.w1.weight"],
+        "weight_2":weights["ffn.w2.weight"],
+        "weight_3":weights["ffn.w3.weight"]
+    })
+
