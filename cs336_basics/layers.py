@@ -6,6 +6,7 @@ import numpy as np
 from einops import rearrange, einsum
 from torch import Tensor
 from jaxtyping import Bool, Float, Int, Int64
+from cs336_basics.utils import softmax, scaled_dot_product_attention
 
 
 class Linear(nn.Module):
@@ -176,3 +177,100 @@ class RotaryPositionalEmbedding(nn.Module):
 
     # after stack the shape is [..., seq_len, d_k / 2, 2]
     return torch.stack([x_even_new, x_odd_new], dim=-1).flatten(-2)
+
+
+class MultiHeadSelfAttention(nn.Module):
+  """MultiHead(𝑄, 𝐾, 𝑉 ) = Concat(head1, …,headℎ) for head𝑖 = Attention(𝑄𝑖,𝐾𝑖,𝑉𝑖).
+    MultiHeadSelfAttention(𝑥) = 𝑊𝑂MultiHead(𝑊𝑄𝑥, 𝑊𝐾𝑥, 𝑊𝑉𝑥)
+  """
+  def __init__(self, 
+               d_model: int, 
+               num_heads: int,
+               max_seq_len: int = 1024,
+               apply_rope: bool = False,
+               theta: float | None = None,
+               device: torch.device | None = None) -> None:
+    """Construct multi-head self attention module.
+      Args:
+        d_model: int Dimensionality of the Transformer block inputs.
+        num_heads: int Number of heads to use in multi-head self-attention
+        device: torch.device | None = None  Device to store the buffer on
+    """
+    super().__init__()
+    self.d_model = d_model
+    self.num_heads = num_heads
+    self.d_k = math.floor(d_model / num_heads)
+    self.device = device
+
+    # Init the causal mask matrix
+    # 1. 先创建一个全为 1.0 的方阵
+    ones_matrix = torch.ones(
+        max_seq_len, max_seq_len, dtype=torch.bool, device=device)
+
+    # 2. 使用 torch.tril (Triangular Lower) 提取下三角部分
+    # 物理效果：主对角线及其左下角保持原值 (1)，右上角全部强行抹零 (0)
+    causal_mask = torch.tril(ones_matrix)
+    self.register_buffer("causal_mask", causal_mask, persistent=False)
+    
+    # 3. define the rope layer
+    if apply_rope:
+      self.rope_layer = RotaryPositionalEmbedding(
+          theta=theta, d_k=self.d_k, max_seq_len=max_seq_len)
+    self.apply_rope = apply_rope
+
+    # 4. Init the embedding labyers
+    self.linear_q = Linear(d_model, d_model, device)
+    self.linear_k = Linear(d_model, d_model, device)
+    self.linear_v = Linear(d_model, d_model, device)
+    self.linear_o = Linear(d_model, d_model, device)
+
+  def forward(
+      self, x: Float[Tensor, " ... seq_len d_model"],
+      token_positions: Float[Tensor, " ... seq_len"] | None=None
+  ) -> Float[Tensor, " ... seq_len d_model"]:
+    """
+    Args:
+        x: whose dimension is (..., seq_len, d_model)
+
+    Returns:
+        tensor whose shape is (..., seq_len, d_model)
+    """
+    q_proj = self.linear_q(x)
+    k_proj = self.linear_k(x)
+    v_proj = self.linear_v(x)
+    seq_len = x.shape[-2]
+    # Init the position tensor
+    if self.apply_rope:
+      if token_positions is None:
+        token_positions = torch.arange(seq_len)
+    attention_res = []
+    for i in range(self.num_heads):
+      q_i = q_proj[..., (i * self.d_k) : ((i + 1) * self.d_k)]
+      k_i = k_proj[..., (i * self.d_k) : ((i + 1) * self.d_k)]
+      v_i = v_proj[..., (i * self.d_k) : ((i + 1) * self.d_k)]
+      if self.apply_rope:
+        q_i = self.rope_layer(q_i, token_positions)
+        k_i = self.rope_layer(k_i, token_positions)
+      attention_res.append(
+          scaled_dot_product_attention(
+              q_i, k_i, v_i, mask=self.causal_mask[0:seq_len, 0:seq_len]))
+    
+    # Concantenate the results and do the last linear projection.
+    return self.linear_o(torch.cat(attention_res, dim=-1))
+
+  def reset_params(
+      self, q_proj_weight: Float[Tensor, "d_model d_model"], 
+      k_proj_weight: Float[Tensor, "d_model d_model"], 
+      v_proj_weight: Float[Tensor, "d_model d_model"],
+      o_proj_weight: Float[Tensor, "d_model d_model"]) -> None:
+    """
+      Args:
+        q_proj_weight (Float[Tensor, "d_model d_model"]): Weights for the Q projection
+        k_proj_weight (Float[Tensor, "d_model d_model"]): Weights for the K projection
+        v_proj_weight (Float[Tensor, "d_model d_model"]): Weights for the V projection
+        o_proj_weight (Float[Tensor, "d_model d_model"]): Weights for the output projection 
+    """
+    self.linear_q.set_weights(q_proj_weight)
+    self.linear_k.set_weights(k_proj_weight)
+    self.linear_v.set_weights(v_proj_weight)
+    self.linear_o.set_weights(o_proj_weight)

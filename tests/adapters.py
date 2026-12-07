@@ -10,7 +10,7 @@ import torch
 from jaxtyping import Bool, Float, Int
 from torch import Tensor
 from cs336_basics.bpe_tokenlizer import BPETokenlizer, FastBPETokenlizer
-from cs336_basics.layers import Linear, Embedding, RMSNorm, PositionwiseSwiGLUFF, RotaryPositionalEmbedding
+from cs336_basics.layers import Linear, Embedding, RMSNorm, PositionwiseSwiGLUFF, RotaryPositionalEmbedding, MultiHeadSelfAttention
 from cs336_basics.utils import softmax, scaled_dot_product_attention
 from torch.nn.modules import linear
 
@@ -146,7 +146,11 @@ def run_multihead_self_attention(
         Float[Tensor, " ... sequence_length d_model"]: Tensor with the output of running your optimized, batched multi-headed attention
         implementation with the given QKV projection weights and input features.
     """
-    raise NotImplementedError
+    mh_attention_layer = MultiHeadSelfAttention(
+      d_model=d_model, num_heads=num_heads, apply_rope=False)
+    mh_attention_layer.reset_params(
+      q_proj_weight, k_proj_weight, v_proj_weight, o_proj_weight)
+    return mh_attention_layer(in_features)
 
 
 def run_multihead_self_attention_with_rope(
@@ -186,7 +190,12 @@ def run_multihead_self_attention_with_rope(
         Float[Tensor, " ... sequence_length d_model"]: Tensor with the output of running your optimized, batched multi-headed attention
         implementation with the given QKV projection weights and input features.
     """
-    raise NotImplementedError
+    mh_attention_layer = MultiHeadSelfAttention(
+      d_model=d_model, num_heads=num_heads, max_seq_len=max_seq_len,
+      apply_rope=True, theta=theta)
+    mh_attention_layer.reset_params(
+      q_proj_weight, k_proj_weight, v_proj_weight, o_proj_weight)
+    return mh_attention_layer(in_features, token_positions)
 
 
 def run_rope(
