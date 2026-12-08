@@ -40,3 +40,20 @@ def scaled_dot_product_attention(
   return einsum(
       softmax_val, value, 
       "B ... seq_q seq_k, B ... seq_k d_v -> B ... seq_q d_v")
+
+
+def cross_entropy(
+    logit: Float[Tensor, "batch_size vocab"],
+    label: Int[Tensor, "batch_size"]) -> Float[Tensor, ""]:
+  """ compute the cross-entropy loss, which takes in predicted logits
+    (𝑜𝑖) and targets (𝑥𝑖+1) and computes the cross-entropy ℓ𝑖 = − log softmax(𝑜𝑖
+    )[𝑥𝑖+1]. 
+  """
+  # rescale the logit by subtract the max value
+  max_logit = torch.amax(logit, dim=-1, keepdim=True)
+  rescale_logit = logit - max_logit
+  rescale_base = torch.sum(torch.exp(rescale_logit), dim=-1, keepdim=True)
+  selected_logit = torch.gather(
+      rescale_logit, dim=-1, index=label.unsqueeze(-1))
+  neg_loglikelihood = torch.log(rescale_base) - selected_logit
+  return torch.mean(neg_loglikelihood)

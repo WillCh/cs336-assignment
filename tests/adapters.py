@@ -11,7 +11,7 @@ from jaxtyping import Bool, Float, Int
 from torch import Tensor
 from cs336_basics.bpe_tokenlizer import BPETokenlizer, FastBPETokenlizer
 from cs336_basics.layers import Linear, Embedding, RMSNorm, PositionwiseSwiGLUFF, RotaryPositionalEmbedding, MultiHeadSelfAttention, TransformerBlock, TransformerLM
-from cs336_basics.utils import softmax, scaled_dot_product_attention
+from cs336_basics.utils import softmax, scaled_dot_product_attention, cross_entropy
 from torch.nn.modules import linear
 
 def run_linear(
@@ -479,7 +479,7 @@ def run_cross_entropy(
     Returns:
         Float[Tensor, ""]: The average cross-entropy loss across examples.
     """
-    raise NotImplementedError
+    return cross_entropy(inputs, targets)
 
 
 def run_gradient_clipping(parameters: Iterable[torch.nn.Parameter], max_l2_norm: float) -> None:
