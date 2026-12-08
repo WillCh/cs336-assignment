@@ -13,6 +13,7 @@ from cs336_basics.bpe_tokenlizer import BPETokenlizer, FastBPETokenlizer
 from cs336_basics.layers import Linear, Embedding, RMSNorm, PositionwiseSwiGLUFF, RotaryPositionalEmbedding, MultiHeadSelfAttention, TransformerBlock, TransformerLM
 from cs336_basics.utils import softmax, scaled_dot_product_attention, cross_entropy
 from torch.nn.modules import linear
+from cs336_basics.optimizer import SGD, AdamW
 
 def run_linear(
     d_in: int,
@@ -498,7 +499,7 @@ def get_adamw_cls() -> Any:
     """
     Returns a torch.optim.Optimizer that implements AdamW.
     """
-    raise NotImplementedError
+    return AdamW
 
 
 def run_get_lr_cosine_schedule(
