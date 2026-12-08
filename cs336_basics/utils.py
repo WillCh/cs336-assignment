@@ -1,5 +1,6 @@
 import torch, math
 
+from collections.abc import Iterable
 from jaxtyping import Bool, Float, Int, Int64
 from torch import Tensor
 from einops import rearrange, einsum
@@ -91,3 +92,29 @@ def get_lr_cosine_schedule(
   decay_param = math.pi * (it - warmup_iters) / (cosine_cycle_iters - warmup_iters)
   return min_learning_rate + 0.5 * (1 + math.cos(decay_param)) * (max_learning_rate - min_learning_rate)
   
+
+def gradient_clipping(
+  parameters: Iterable[torch.nn.Parameter], max_l2_norm: float, eps: float=1e-6) -> None:
+  """Given a set of parameters, clip their combined gradients to have l2 norm at most max_l2_norm.
+
+  Args:
+      parameters (Iterable[torch.nn.Parameter]): collection of trainable parameters.
+      max_l2_norm (float): a positive value containing the maximum l2-norm.
+
+  The gradients of the parameters (parameter.grad) should be modified in-place.
+  """
+  # Get the grad which is not None
+  grads = [p.grad for p in parameters if p.grad is not None]
+  if len(grads) == 0: return
+
+  # compute the global norm
+  total_norm_sq = 0.0
+  for g in grads:
+    # Note we need to use detach to prevent creating more grads
+    total_norm_sq += torch.sum(g.detach().pow(2))
+  total_norm = torch.sqrt(total_norm_sq).item()
+
+  clip_coef = max_l2_norm / (total_norm + eps)
+  if clip_coef < 1.0:
+    for g in grads:
+      g.mul_(clip_coef)

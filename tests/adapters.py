@@ -11,7 +11,7 @@ from jaxtyping import Bool, Float, Int
 from torch import Tensor
 from cs336_basics.bpe_tokenlizer import BPETokenlizer, FastBPETokenlizer
 from cs336_basics.layers import Linear, Embedding, RMSNorm, PositionwiseSwiGLUFF, RotaryPositionalEmbedding, MultiHeadSelfAttention, TransformerBlock, TransformerLM
-from cs336_basics.utils import softmax, scaled_dot_product_attention, cross_entropy, get_lr_cosine_schedule
+from cs336_basics.utils import softmax, scaled_dot_product_attention, cross_entropy, get_lr_cosine_schedule, gradient_clipping
 from torch.nn.modules import linear
 from cs336_basics.optimizer import SGD, AdamW
 
@@ -492,7 +492,7 @@ def run_gradient_clipping(parameters: Iterable[torch.nn.Parameter], max_l2_norm:
 
     The gradients of the parameters (parameter.grad) should be modified in-place.
     """
-    raise NotImplementedError
+    return gradient_clipping(parameters, max_l2_norm)
 
 
 def get_adamw_cls() -> Any:
