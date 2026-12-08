@@ -11,7 +11,7 @@ from jaxtyping import Bool, Float, Int
 from torch import Tensor
 from cs336_basics.bpe_tokenlizer import BPETokenlizer, FastBPETokenlizer
 from cs336_basics.layers import Linear, Embedding, RMSNorm, PositionwiseSwiGLUFF, RotaryPositionalEmbedding, MultiHeadSelfAttention, TransformerBlock, TransformerLM
-from cs336_basics.utils import softmax, scaled_dot_product_attention, cross_entropy
+from cs336_basics.utils import softmax, scaled_dot_product_attention, cross_entropy, get_lr_cosine_schedule
 from torch.nn.modules import linear
 from cs336_basics.optimizer import SGD, AdamW
 
@@ -527,7 +527,8 @@ def run_get_lr_cosine_schedule(
     Returns:
         Learning rate at the given iteration under the specified schedule.
     """
-    raise NotImplementedError
+    return get_lr_cosine_schedule(
+      it, max_learning_rate, min_learning_rate, warmup_iters, cosine_cycle_iters)
 
 
 def run_save_checkpoint(

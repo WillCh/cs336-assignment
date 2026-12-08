@@ -1,6 +1,8 @@
 from collections.abc import Callable, Iterable
 from typing import Optional, Any, Tuple
 from torch.optim.optimizer import ParamsT
+from torch.optim.lr_scheduler import LRScheduler
+from torch.optim import Optimizer
 
 import torch
 import math
@@ -99,3 +101,40 @@ class AdamW(torch.optim.Optimizer):
         p.data -= alpha * m / (torch.sqrt(v) + eps)
         state["t"] = t + 1 # Increment iteration number.
 
+
+class CosineLRScheduler(LRScheduler):
+  def __init__(
+      self, optimizer: Optimizer, 
+      T_w: int, T_c: int, lr_min: float = 1e-5,
+      last_epoch: int = -1) -> None:
+    """LRS with 3 stages:
+      Warm-up: If 𝑡 < 𝑇𝑤, then 𝛼𝑡 = 𝑡 / 𝑇𝑤 * 𝛼max.
+      Cosine annealing: If 𝑇𝑤 ≤ 𝑡 ≤ 𝑇𝑐, then 𝛼𝑡 = 𝛼min +
+        1/2*(1 + cos((𝑡−𝑇𝑤)/(𝑇𝑐−𝑇𝑤)𝜋))(𝛼max − 𝛼min).
+      Post-annealing: If 𝑡 > 𝑇𝑐, then 𝛼𝑡 = 𝛼min.
+    """
+    self.T_w = T_w
+    self.T_c = T_c
+    self.lr_min = lr_min
+    super().__init__(optimizer, last_epoch)
+
+  def get_lr(self) -> list[float]:
+    current_step = self.last_epoch
+
+    # Linear Warmup:
+    if current_step < self.T_w:
+        scale = current_step / self.T_w
+        return [base_lr * scale for base_lr in self.base_lrs]
+
+    # 大于最大步数，锁定最小学习率
+    if current_step >= self.T_max:
+        return [self.lr_min for _ in self.base_lrs]
+
+    # 标准 Cosine 退火区间
+    decay_steps = current_step - self.T_w
+    total_decay_steps = self.T_max - self.T_w
+
+    new_lrs = []
+    cos_scale = 0.5 * (1.0 + math.cos(math.pi * decay_steps / total_decay_steps))
+    return [self.lr_min + (base_lr - self.lr_min) * cos_scale for base_lr in self.base_lrs]
+    
