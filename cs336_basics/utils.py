@@ -1,4 +1,6 @@
 import torch, math
+import numpy.typing as npt
+import numpy as np
 
 from collections.abc import Iterable
 from jaxtyping import Bool, Float, Int, Int64
@@ -118,3 +120,41 @@ def gradient_clipping(
   if clip_coef < 1.0:
     for g in grads:
       g.mul_(clip_coef)
+
+
+def data_loading(
+    dataset: npt.NDArray, batch_size: int, context_length: int, device: str
+) -> tuple[torch.Tensor, torch.Tensor]:
+  """
+  Given a dataset (a 1D numpy array of integers) and a desired batch size and
+  context length, sample language modeling input sequences and their corresponding
+  labels from the dataset.
+
+  Args:
+      dataset (np.array): 1D numpy array of integer token IDs in the dataset.
+      batch_size (int): Desired batch size to sample.
+      context_length (int): Desired context length of each sampled example.
+      device (str): PyTorch device string (e.g., 'cpu' or 'cuda:0') indicating the device
+          to place the sampled input sequences and labels on.
+
+  Returns:
+      Tuple of torch.LongTensors of shape (batch_size, context_length). The first tuple item
+      is the sampled input sequences, and the second tuple item is the corresponding
+      language modeling labels.
+  """
+
+  # Check the input data is longer than the context length
+  n = len(dataset)
+  assert n >= context_length + 1
+
+  # Get the sampling start and end idx
+  max_start_idx = n - context_length
+  starts_indexes = np.random.randint(
+      low=0, high=max_start_idx, size=batch_size, dtype=np.int64)
+  offsets = np.arange(context_length, dtype=np.int64)
+  input_indices = starts_indexes[:, None] + offsets
+  label_indexes = input_indices + 1
+  inputs = torch.from_numpy(input_indices).to(dtype=torch.long, device=device)
+  targets = torch.from_numpy(label_indexes).to(dtype=torch.long, device=device)
+
+  return inputs, targets
