@@ -1,11 +1,13 @@
 import torch, math
 import numpy.typing as npt
 import numpy as np
+import os
 
 from collections.abc import Iterable
 from jaxtyping import Bool, Float, Int, Int64
 from torch import Tensor
 from einops import rearrange, einsum
+from typing import IO, Any, BinaryIO
 
 
 def softmax(
@@ -158,3 +160,40 @@ def data_loading(
   targets = torch.from_numpy(label_indexes).to(dtype=torch.long, device=device)
 
   return inputs, targets
+
+
+def save_checkpoint(
+    model: torch.nn.Module, 
+    optimizer: torch.optim.Optimizer,
+    iteration: int,
+    out: str | os.PathLike | BinaryIO | IO[bytes]):
+  """dump all the state from the model, optimizer and iteration into the file-like object out. 
+    Args:
+      model: torch.nn.Module  
+      optimizer: torch.optim.Optimizer  
+      iteration: int  
+      out: str | os.PathLike | typing.BinaryIO | typing.IO[bytes]
+  """
+  output_map = {}
+  output_map["model_dict"] = model.state_dict()
+  output_map["opt_dict"] = optimizer.state_dict()
+  output_map["iteration"] = iteration
+  torch.save(output_map, out)
+
+
+def load_checkpoint(
+    src: str | os.PathLike | BinaryIO | IO[bytes],
+    model: torch.nn.Module, 
+    optimizer: torch.optim.Optimizer) -> int:
+  """Load a checkpoint from src (path or file-like object), and then recover the
+    model and optimizer states from that checkpoint.
+    Args:
+      src: str | os.PathLike | typing.BinaryIO | typing.IO[bytes]  
+      model: torch.nn.Module  
+      optimizer: torch.optim.Optimizer
+    Returns: iteration number
+  """
+  model_data = torch.load(src)
+  model.load_state_dict(model_data["model_dict"])
+  optimizer.load_state_dict(model_data["opt_dict"])
+  return model_data["iteration"]

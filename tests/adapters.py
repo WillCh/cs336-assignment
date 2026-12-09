@@ -10,8 +10,13 @@ import torch
 from jaxtyping import Bool, Float, Int
 from torch import Tensor
 from cs336_basics.bpe_tokenlizer import BPETokenlizer, FastBPETokenlizer
-from cs336_basics.layers import Linear, Embedding, RMSNorm, PositionwiseSwiGLUFF, RotaryPositionalEmbedding, MultiHeadSelfAttention, TransformerBlock, TransformerLM
-from cs336_basics.utils import softmax, scaled_dot_product_attention, cross_entropy, get_lr_cosine_schedule, gradient_clipping, data_loading
+from cs336_basics.layers import (Linear, Embedding, RMSNorm,
+  PositionwiseSwiGLUFF, RotaryPositionalEmbedding, MultiHeadSelfAttention,
+  TransformerBlock, TransformerLM)
+from cs336_basics.utils import (
+  softmax, scaled_dot_product_attention, cross_entropy, get_lr_cosine_schedule,
+  gradient_clipping, data_loading, save_checkpoint, load_checkpoint
+)
 from torch.nn.modules import linear
 from cs336_basics.optimizer import SGD, AdamW
 
@@ -547,7 +552,7 @@ def run_save_checkpoint(
             we've completed.
         out (str | os.PathLike | BinaryIO | IO[bytes]): Path or file-like object to serialize the model, optimizer, and iteration to.
     """
-    raise NotImplementedError
+    save_checkpoint(model, optimizer, iteration, out)
 
 
 def run_load_checkpoint(
@@ -568,7 +573,7 @@ def run_load_checkpoint(
     Returns:
         int: the previously-serialized number of iterations.
     """
-    raise NotImplementedError
+    return load_checkpoint(src, model, optimizer)
 
 
 def get_tokenizer(
