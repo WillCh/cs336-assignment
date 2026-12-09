@@ -44,6 +44,7 @@ def main():
     # 5. check the token id is within the vocab size
     max_id = max(token_ids)
     assert max_id < len(vocab), f"fate error Token ID: {max_id} >= {len(vocab)}"
+    print(f"\n the max token id is {max_id}")
 
     # 6. cut training and validation
     split_idx = int(total_tokens * 0.9)
