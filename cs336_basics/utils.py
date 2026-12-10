@@ -205,13 +205,56 @@ def load_checkpoint(
   return model_data["iteration"]
 
 
+def _top_p_sampling(logits: torch.Tensor, p: float) -> torch.Tensor:
+    """
+    对给定的 Logits 执行 Top-p (Nucleus) 过滤，并从中采样一个 Token ID。
+
+    Args:
+        logits: 形状为 (vocab_size,) 的 1D 张量，代表当前预测步的 Logits 分布。
+        p: 累积概率阈值 (0 < p <= 1.0)。
+
+    Returns:
+        torch.Tensor: 根据top p 算出来的prob
+    """
+    # 1. 拷贝一份 logits 避免原地污染
+    logits = logits.clone()
+
+    # 2. 降序排列 (从大到小)
+    sorted_logits, sorted_indices = torch.sort(logits, descending=True)
+
+    # 3. 计算对应的 Softmax 概率，并计算累积和 (Cumulative Sum)
+    sorted_probs = softmax(sorted_logits, dim=-1)
+    cumulative_probs = torch.cumsum(sorted_probs, dim=-1)
+
+    # 4. 寻找截断掩码：
+    # 我们要保留累积概率刚刚达到或超过 p 的那些 Token。
+    # 也就是说，如果累积和【已经超过了 p】（例如当前已经是 0.96，而 p=0.9），
+    # 那么当前这个位置之后的元素应该被剔除。
+    # 为了保留刚刚超过 p 的那一个边缘元素，我们需要将累积和序列向右平移一位。
+    sorted_indices_to_remove = cumulative_probs > p
+
+    # 强行将移除标记右移一位，确保累积和刚刚超过 p 的那【第一个】元素能被安全保留下来！
+    sorted_indices_to_remove[..., 1:] = sorted_indices_to_remove[..., :-1].clone()
+    sorted_indices_to_remove[..., 0] = False  # 第一个概率最大的 Token 无论如何绝对不能被剔除！
+
+    # 5. 物理抹杀：将不合格的低频 Token Logits 直接涂抹为负无穷，使其在 Softmax 时概率归零
+    indices_to_remove = sorted_indices[sorted_indices_to_remove]
+    logits[indices_to_remove] = -float("Inf")
+
+    # 6. 在残留的、合规的黄金候选词集上，重新计算 Softmax 并进行多项式采样
+    probs = softmax(logits, dim=-1)
+
+    return probs
+
+
 def decoding(
     prompt: str, 
     max_token: int, 
     temp: float, 
     model: torch.nn.Module, 
     decoder: BPETokenlizer,
-    stop_sequence="\n\n") -> str:
+    stop_sequence:str ="\n\n",
+    top_p_threshold:float=-1) -> str:
   """
   """
   # to make the layers in the model in the inference status
@@ -238,9 +281,11 @@ def decoding(
     if temp > 0:
         next_token_logits = next_token_logits / max(temp, 1e-5)
         # 5. get the likelihood
-        probs = softmax(next_token_logits, dim=-1)
-        dist = Categorical(probs)
-        sample_idx = dist.sample()
+        if top_p_threshold > 0:
+          probs = _top_p_sampling(next_token_logits, top_p_threshold)
+        else:
+          probs = softmax(next_token_logits, dim=-1)
+        sample_idx = torch.multinomial(probs, num_samples=1)
     else:
         # temp == 0 Greedy Search
         sample_idx = torch.argmax(next_token_logits, dim=-1)
