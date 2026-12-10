@@ -8,6 +8,8 @@ from jaxtyping import Bool, Float, Int, Int64
 from torch import Tensor
 from einops import rearrange, einsum
 from typing import IO, Any, BinaryIO
+from cs336_basics.bpe_tokenlizer import BPETokenlizer
+from torch.distributions import Categorical
 
 
 def softmax(
@@ -123,6 +125,8 @@ def gradient_clipping(
     for g in grads:
       g.mul_(clip_coef)
 
+  return total_norm
+
 
 def data_loading(
     dataset: npt.NDArray, batch_size: int, context_length: int, device: str
@@ -156,9 +160,10 @@ def data_loading(
   offsets = np.arange(context_length, dtype=np.int64)
   input_indices = starts_indexes[:, None] + offsets
   label_indexes = input_indices + 1
-  inputs = torch.from_numpy(input_indices).to(dtype=torch.long, device=device)
-  targets = torch.from_numpy(label_indexes).to(dtype=torch.long, device=device)
-
+  inputs_np = dataset[input_indices].astype(np.int64)
+  targets_np = dataset[label_indexes].astype(np.int64)
+  inputs = torch.from_numpy(inputs_np).to(dtype=torch.long, device=device)
+  targets = torch.from_numpy(targets_np).to(dtype=torch.long, device=device)
   return inputs, targets
 
 
@@ -197,3 +202,57 @@ def load_checkpoint(
   model.load_state_dict(model_data["model_dict"])
   optimizer.load_state_dict(model_data["opt_dict"])
   return model_data["iteration"]
+
+
+def decoding(
+    prompt: str, 
+    max_token: int, 
+    temp: float, 
+    model: torch.nn.Module, 
+    decoder: BPETokenlizer,
+    stop_sequence="\n\n") -> str:
+  """
+  """
+  # to make the layers in the model in the inference status
+  model.eval()
+  device = next(model.parameters()).device
+  context_length = getattr(model, "max_token_len", 128)
+
+  # 1. encode Prompt and convert to PyTorch Tensor: [1, seq_len]
+  prompt_ids = decoder.encode(prompt)
+  curr_ids = torch.tensor([prompt_ids], dtype=torch.long, device=device)
+
+  output_vocab_ids = []
+  
+  for _ in range(max_token):
+    # 2. cut the inference context window if the total length > context_length
+    cond_ids = curr_ids if curr_ids.size(1) <= context_length else curr_ids[:, -context_length:]
+
+    # 3. get Logits: [1, seq_len, vocab_size]
+    logit_output = model(cond_ids)
+
+    # 4. get the last inference position's Logit: [vocab_size]
+    next_token_logits = logit_output[0, -1, :]
+
+    if temp > 0:
+        next_token_logits = next_token_logits / max(temp, 1e-5)
+        # 5. get the likelihood
+        probs = softmax(next_token_logits, dim=-1)
+        dist = Categorical(probs)
+        sample_idx = dist.sample()
+    else:
+        # temp == 0 Greedy Search
+        sample_idx = torch.argmax(next_token_logits, dim=-1)
+
+    token_id = sample_idx.item()
+    output_vocab_ids.append(token_id)
+
+    # 6. check whehter we should stop
+    if decoder.decode([token_id]) == stop_sequence:
+        break
+
+    # 7. put the inference results back to inference input
+    next_token_tensor = sample_idx.view(1, 1)
+    curr_ids = torch.cat([curr_ids, next_token_tensor], dim=-1)
+
+  return decoder.decode(output_vocab_ids)
