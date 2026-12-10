@@ -8,7 +8,7 @@ from jaxtyping import Bool, Float, Int, Int64
 from torch import Tensor
 from einops import rearrange, einsum
 from typing import IO, Any, BinaryIO
-from cs336_basics.bpe_tokenlizer import BPETokenlizer
+from cs336_basics.bpe_tokenlizer import BPETokenlizer, FastBPETokenlizer
 from torch.distributions import Categorical
 
 
@@ -189,7 +189,8 @@ def save_checkpoint(
 def load_checkpoint(
     src: str | os.PathLike | BinaryIO | IO[bytes],
     model: torch.nn.Module, 
-    optimizer: torch.optim.Optimizer) -> int:
+    optimizer: torch.optim.Optimizer,
+    device: torch.device=torch.device("cpu")) -> int:
   """Load a checkpoint from src (path or file-like object), and then recover the
     model and optimizer states from that checkpoint.
     Args:
@@ -198,7 +199,7 @@ def load_checkpoint(
       optimizer: torch.optim.Optimizer
     Returns: iteration number
   """
-  model_data = torch.load(src)
+  model_data = torch.load(src, map_location=device)
   model.load_state_dict(model_data["model_dict"])
   optimizer.load_state_dict(model_data["opt_dict"])
   return model_data["iteration"]
@@ -270,9 +271,10 @@ def save_tokenizer(
 
 
 def load_tokenizer(
-  src: str | os.PathLike | BinaryIO | IO[bytes]) -> BPETokenlizer:
+  src: str | os.PathLike | BinaryIO | IO[bytes],
+  device: torch.device=torch.device("cpu")) -> BPETokenlizer:
   """dump all the state from the model, optimizer and iteration into the file-like object out. 
     Args:
       src: str | os.PathLike | typing.BinaryIO | typing.IO[bytes]
   """
-  return torch.load(src)
+  return torch.load(src, weights_only=False, map_location=device)

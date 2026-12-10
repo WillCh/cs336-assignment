@@ -67,8 +67,8 @@ def main():
     print(f"🚀 启动训练，运行设备: {args.device}")
 
     # 1. 🌟 使用 np.memmap 零拷贝加载数据集
-    train_data = np.memmap(args.train_data_path, dtype=np.uint16, mode="r")
-    valid_data = np.memmap(args.valid_data_path, dtype=np.uint16, mode="r")
+    train_data = np.memmap(args.train_data_path, dtype=np.int32, mode="r")
+    valid_data = np.memmap(args.valid_data_path, dtype=np.int32, mode="r")
 
     # 2. 实例化模型
     model = TransformerLM(
@@ -88,7 +88,9 @@ def main():
         {"params": decay_params, "weight_decay": args.weight_decay},
         {"params": nodecay_params, "weight_decay": 0.0},
     ]
-    optimizer = AdamW(optim_groups, lr=args.lr, betas=(0.9, 0.95), eps=1e-8, weight_decay=args.weight_decay)
+    optimizer = AdamW(
+      optim_groups, lr=args.lr, betas=(0.9, 0.95), eps=1e-8,
+      weight_decay=args.weight_decay)
     criterion = nn.CrossEntropyLoss()
 
     # 4. 主训练循环
