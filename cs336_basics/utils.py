@@ -256,3 +256,23 @@ def decoding(
     curr_ids = torch.cat([curr_ids, next_token_tensor], dim=-1)
 
   return decoder.decode(output_vocab_ids)
+
+
+def save_tokenizer(
+    tokenizer: BPETokenlizer,
+    out: str | os.PathLike | BinaryIO | IO[bytes]):
+  """dump all the state from the model, optimizer and iteration into the file-like object out. 
+    Args:
+      tokenizer: BPETokenlizer
+      out: str | os.PathLike | typing.BinaryIO | typing.IO[bytes]
+  """
+  torch.save(tokenizer, out)
+
+
+def load_tokenizer(
+  src: str | os.PathLike | BinaryIO | IO[bytes]) -> BPETokenlizer:
+  """dump all the state from the model, optimizer and iteration into the file-like object out. 
+    Args:
+      src: str | os.PathLike | typing.BinaryIO | typing.IO[bytes]
+  """
+  return torch.load(src)
