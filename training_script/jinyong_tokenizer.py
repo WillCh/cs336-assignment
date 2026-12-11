@@ -7,10 +7,11 @@ from cs336_basics.utils import save_tokenizer
 
 
 DATA_DIR = "data"
-TEXT_PATH = os.path.join(DATA_DIR, "jinyong.txt")
-SAMPLE_TEXT_PATH = os.path.join(DATA_DIR, "jinyong_sample.txt")
-TRAIN_BIN_PATH = os.path.join(DATA_DIR, "jinyong_bpe_train.bin")
-VALID_BIN_PATH = os.path.join(DATA_DIR, "jinyong_bpe_valid.bin")
+TEXT_PATH = os.path.join(DATA_DIR, "wuxia_classics_combined.txt")
+SAMPLE_TEXT_PATH = os.path.join(DATA_DIR, "wuxia_classics_combined_sample.txt")
+TRAIN_BIN_PATH = os.path.join(DATA_DIR, "wuxia_bpe_train.bin")
+VALID_BIN_PATH = os.path.join(DATA_DIR, "wuxia_bpe_valid.bin")
+CHECKPOINT_PATH = os.path("checkpoints/wuxia")
 
 TARGET_VOCAB_SIZE = 5000
 SPECIAL_TOKENS = ["<|endoftext|>"]
@@ -56,8 +57,8 @@ def main():
   print(f" - validation ({VALID_BIN_PATH}): {len(valid_ids):,} Tokens")
 
   # 8. save the tokenizer
-  os.makedirs(f"checkpoints/jinyong", exist_ok=True)
-  ckpt_path = os.path.join(f"checkpoints/jinyong/tokenizer.pt")
+  os.makedirs(CHECKPOINT_PATH, exist_ok=True)
+  ckpt_path = os.path.join(f"{CHECKPOINT_PATH}/tokenizer.pt")
 
   save_tokenizer(bpe_tokenizer, out=ckpt_path)
 

@@ -17,18 +17,18 @@ def parse_args():
     parser = argparse.ArgumentParser(description="CS336 Transformer Training Script")
     # 模型架构超参数
     parser.add_argument("--vocab_size", type=int, default=5000, help="词表大小 (微型测试设为 256)")
-    parser.add_argument("--context_length", type=int, default=256, help="序列长度")
+    parser.add_argument("--context_length", type=int, default=512, help="序列长度")
     parser.add_argument("--d_model", type=int, default=256, help="隐藏层维度")
-    parser.add_argument("--num_layers", type=int, default=6, help="Transformer 层数")
+    parser.add_argument("--num_layers", type=int, default=8, help="Transformer 层数")
     parser.add_argument("--num_heads", type=int, default=8, help="注意力头数")
     parser.add_argument("--d_ff", type=int, default=1024, help="FFN 中间层维度")
     parser.add_argument("--rope_theta", type=float, default=10000.0, help="RoPE 底数")
     
     # 优化器与训练超参数
     parser.add_argument("--batch_size", type=int, default=64, help="Batch Size")
-    parser.add_argument("--max_iters", type=int, default=2500, help="总训练迭代步数")
-    parser.add_argument("--lr", type=float, default=6e-4, help="最高学习率")
-    parser.add_argument("--min_lr", type=float, default=6e-5, help="余弦退火最小学习率")
+    parser.add_argument("--max_iters", type=int, default=1400, help="总训练迭代步数")
+    parser.add_argument("--lr", type=float, default=1e-3, help="最高学习率")
+    parser.add_argument("--min_lr", type=float, default=1e-4, help="余弦退火最小学习率")
     parser.add_argument("--warmup_iters", type=int, default=200, help="预热步数")
     parser.add_argument("--weight_decay", type=float, default=0.1, help="解耦权重衰减系数")
     parser.add_argument("--max_norm", type=float, default=1.0, help="梯度裁剪最大范数")
@@ -39,8 +39,8 @@ def parse_args():
     parser.add_argument("--checkpoint_dir", type=str, default="checkpoints/jinyong", help="模型检查点保存目录")
     
     # 数据路径
-    parser.add_argument("--train_data_path", type=str, default="data/jinyong_bpe_train.bin")
-    parser.add_argument("--valid_data_path", type=str, default="data/jinyong_bpe_valid.bin")
+    parser.add_argument("--train_data_path", type=str, default="data/wuxia_bpe_train.bin")
+    parser.add_argument("--valid_data_path", type=str, default="data/wuxia_bpe_valid.bin")
     parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
     return parser.parse_args()
 

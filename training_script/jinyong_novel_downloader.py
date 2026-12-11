@@ -1,32 +1,34 @@
 import os
-import urllib.request
-import urllib.parse
+import glob
+import shutil
+import subprocess
 
-# 1. 声明数据存放目录
 DATA_DIR = "data"
 os.makedirs(DATA_DIR, exist_ok=True)
 
-# 2. 🌟 收集 GitHub 精校版金庸武侠小说 raw 文本链接 (采用标准的 URL 编码防乱码) [source: 21, 22]
-GITHUB_BASE_URL = "https://raw.githubusercontent.com/agnJason/word2vec/master/%E5%85%A8%E9%9B%86/"
+MERGED_OUT_PATH = os.path.join(DATA_DIR, "wuxia_classics_combined.txt")
+TMP_DIR = os.path.join(DATA_DIR, "tmp_repos")
+os.makedirs(TMP_DIR, exist_ok=True)
 
-NOVELS = [
-    "金庸-天龙八部txt精校版.txt",
-    "金庸-笑傲江湖txt精校版.txt",
-    "金庸-倚天屠龙记txt精校版.txt",
-    "金庸-射雕英雄传txt精校版.txt",
-    "金庸-神雕侠侣txt精校版.txt",
-    "金庸-鹿鼎记txt精校版.txt",
-    "金庸-雪山飞狐txt精校版.txt",
-    "金庸-飞狐外传txt精校版.txt",
-    "金庸-连城诀txt精校版.txt",
-    "金庸-侠客行txt精校版.txt",
-    "金庸-越女剑txt精校版.txt"
+# 🌟 精选开源小说仓库（包含金庸全集与古典四大名著）
+REPOS = [
+    {
+        "name": "金庸全集精校库",
+        "url": "https://github.com/agnJason/word2vec.git",
+        "target_dir": os.path.join(TMP_DIR, "jinyong_repo"),
+        "sub_dir": "全集"  # 金庸所有小说集中在此目录下
+    },
+    {
+        "name": "古典四大名著库",
+        "url": "https://github.com/tennessine/corpus.git",
+        "target_dir": os.path.join(TMP_DIR, "mingzhu_repo"),
+        "sub_dir": ""      # 名著 txt 平铺在根目录下
+    }
 ]
 
-MERGED_FILE_PATH = os.path.join(DATA_DIR, "jinyong.txt")
 
 def read_text_with_fallback(file_path: str) -> str:
-    """自适应编码读取器"""
+    """自动兼容 UTF-8、GB18030、GBK 等编码，彻底杜绝解码崩溃"""
     for enc in ["utf-8", "gb18030", "gbk"]:
         try:
             with open(file_path, "r", encoding=enc) as f:
@@ -36,54 +38,72 @@ def read_text_with_fallback(file_path: str) -> str:
     with open(file_path, "r", encoding="gb18030", errors="ignore") as f:
         return f.read()
 
+
 def main():
-    print("⚔️ 开始构建金庸武侠小说预训练语料库...")
-    
-    # 临时存放下载的小说文本文件列表
-    downloaded_files = []
+    print("🦁 启动「大一统武侠与古典英雄宇宙」语料库构建工程 (Git Clone 极速模式)...\n")
 
-    for novel_name in NOVELS:
-        # 对中文文件名进行 URL 编码
-        encoded_name = urllib.parse.quote(novel_name)
-        download_url = GITHUB_BASE_URL + encoded_name
-        local_path = os.path.join(DATA_DIR, novel_name)
-        
-        print(f"📥 正在从 GitHub 极速抓取 《{novel_name.split('txt')[0]}》...")
-        try:
-            # 下载原始文本
-            urllib.request.urlretrieve(download_url, local_path)
-            downloaded_files.append(local_path)
-        except Exception as e:
-            print(f"⚠️ 下载《{novel_name}》失败，跳过。错误信息: {e}")
+    # 1. 🌟 利用浅克隆直接拉取完整仓库
+    for repo in REPOS:
+        target = repo["target_dir"]
+        if not os.path.exists(target):
+            print(f"📥 正在快速克隆 {repo['name']}...")
+            cmd = ["git", "clone", "--depth", "1", repo["url"], target]
+            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if res.returncode == 0:
+                print(f" └─ ✅ {repo['name']} 获取成功！")
+            else:
+                print(f" └─ ⚠️ 克隆失败: {res.stderr.decode('utf-8')}")
+        else:
+            print(f"✅ {repo['name']} 已存在于本地缓存。")
 
-    # 3. 🌟 核心：多文档拼接 (Document Packing)
-    # 我们用标准的终止符 "<|endoftext|>" 来首尾拼接各本小说，让模型学会场景切换
-    print("\n📦 正在合并小说并进行 Document Packing 预处理...")
+    # 2. 🌟 收集所有小说 txt 文件路径
+    collected_txt_files = []
     
+    # 2.1 收集金庸全集
+    jinyong_dir = os.path.join(TMP_DIR, "jinyong_repo", "全集")
+    if os.path.exists(jinyong_dir):
+        collected_txt_files.extend(glob.glob(os.path.join(jinyong_dir, "*.txt")))
+
+    # 2.2 收集四大名著
+    mingzhu_dir = os.path.join(TMP_DIR, "mingzhu_repo")
+    if os.path.exists(mingzhu_dir):
+        for mz in ["水浒传.txt", "三国演义.txt", "西游记.txt", "红楼梦.txt"]:
+            f = os.path.join(mingzhu_dir, mz)
+            if os.path.exists(f):
+                collected_txt_files.append(f)
+
+    # 3. 🌟 执行 Document Packing 物理合并
+    print(f"\n📦 扫描到 {len(collected_txt_files)} 本小说，开始使用 <|endoftext|> 进行标准封箱合并...")
     total_chars = 0
-    with open(MERGED_FILE_PATH, "w", encoding="utf-8") as outfile:
-        # 首部注入一个 BOS 标记
+
+    with open(MERGED_OUT_PATH, "w", encoding="utf-8") as outfile:
         outfile.write("<|endoftext|>\n")
         
-        for file_path in downloaded_files:
+        for fpath in sorted(collected_txt_files):
             try:
-                # 🌟 使用多编码自动回退读取
-                content = read_text_with_fallback(file_path)
-                total_chars += len(content)
-                    
-                # 写入一部书的内容
-                outfile.write(content)
-                # 🌟 书的尾部强行注入 "<|endoftext|>" 终止符
+                content = read_text_with_fallback(fpath)
+                lines = [line.strip() for line in content.splitlines() if line.strip()]
+                cleaned = "\n".join(lines)
+                
+                outfile.write(cleaned)
                 outfile.write("\n<|endoftext|>\n")
-                    
-                # 写入后删除单本的临时文件，保持目录整洁
-                os.remove(file_path)
+                
+                total_chars += len(cleaned)
+                print(f" └─ 成功拼入: {os.path.basename(fpath)} ({len(cleaned):,} 字)")
             except Exception as e:
-                print(f"⚠️ 合并 {file_path} 失败: {e}")
+                print(f"⚠️ 合并 {fpath} 异常: {e}")
 
-    print(f"\n👑 金庸全集语料库合并构建完成！")
-    print(f" - 输出路径: {MERGED_FILE_PATH}")
-    print(f" - 总字数 (字符数): {total_chars:,} 汉字")
+    # 4. 清理克隆的临时大文件夹，保持磁盘整洁
+    print("\n🧹 正在清理中间缓存文件...")
+    shutil.rmtree(TMP_DIR, ignore_errors=True)
+
+    print("\n" + "="*50)
+    print(f"👑 「武侠古典语料宇宙」构建圆满完成！")
+    print(f" ─ 最终产出: {MERGED_OUT_PATH}")
+    print(f" ─ 物理大小: {os.path.getsize(MERGED_OUT_PATH) / (1024*1024):.2f} MB")
+    print(f" ─ 最终总字数: {total_chars:,} 汉字 (约合 1100 万 ~ 1200 万 Tokens！)")
+    print("="*50)
+
 
 if __name__ == "__main__":
     main()
