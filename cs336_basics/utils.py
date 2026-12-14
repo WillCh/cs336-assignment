@@ -304,6 +304,68 @@ def decoding(
   return decoder.decode(output_vocab_ids)
 
 
+def decoding_with_kv_cache(
+    prompt: str, 
+    max_token: int, 
+    temp: float, 
+    model: torch.nn.Module, 
+    decoder: BPETokenlizer,
+    stop_sequence:str ="\n\n",
+    top_p_threshold:float=-1) -> str:
+  """
+  """
+  # to make the layers in the model in the inference status
+  model.eval()
+  device = next(model.parameters()).device
+  context_length = getattr(model, "max_token_len", 128)
+
+  # 1. encode Prompt and convert to PyTorch Tensor: [1, seq_len]
+  prompt_ids = decoder.encode(prompt)
+  curr_ids = torch.tensor([prompt_ids], dtype=torch.long, device=device)
+
+  output_vocab_ids = []
+
+  model.set_kv_cache_mode(True)
+  model.reset_kv_cache()
+  
+  for _ in range(max_token):
+    # 2. cut the inference context window if the total length > context_length
+    cond_ids = curr_ids if curr_ids.size(1) <= context_length else curr_ids[:, -context_length:]
+
+    # 3. get Logits: [1, seq_len, vocab_size]
+    logit_output = model(cond_ids)
+
+    # 4. get the last inference position's Logit: [vocab_size]
+    next_token_logits = logit_output[0, -1, :]
+
+    if temp > 0:
+        next_token_logits = next_token_logits / max(temp, 1e-5)
+        # 5. get the likelihood
+        if top_p_threshold > 0:
+          probs = _top_p_sampling(next_token_logits, top_p_threshold)
+        else:
+          probs = softmax(next_token_logits, dim=-1)
+        sample_idx = torch.multinomial(probs, num_samples=1)
+    else:
+        # temp == 0 Greedy Search
+        sample_idx = torch.argmax(next_token_logits, dim=-1)
+
+    token_id = sample_idx.item()
+    output_vocab_ids.append(token_id)
+
+    # 6. check whehter we should stop
+    if decoder.decode([token_id]) == stop_sequence:
+        break
+
+    # 7. put the inference results back to inference input
+    next_token_tensor = sample_idx.view(1, 1)
+    curr_ids = torch.tensor([[token_id]], dtype=torch.long, device=device)
+
+  # Turn off the kv cache mode
+  model.set_kv_cache_mode(False)
+  return decoder.decode(output_vocab_ids)
+
+
 def save_tokenizer(
     tokenizer: BPETokenlizer,
     out: str | os.PathLike | BinaryIO | IO[bytes]):

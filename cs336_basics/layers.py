@@ -190,7 +190,8 @@ class MultiHeadSelfAttention(nn.Module):
                max_seq_len: int = 1024,
                apply_rope: bool = False,
                theta: float | None = None,
-               device: torch.device | None = None) -> None:
+               device: torch.device | None = None,
+               conduct_kv_cache=False) -> None:
     """Construct multi-head self attention module.
       Args:
         d_model: int Dimensionality of the Transformer block inputs.
@@ -202,6 +203,7 @@ class MultiHeadSelfAttention(nn.Module):
     self.num_heads = num_heads
     self.d_k = math.floor(d_model / num_heads)
     self.device = device
+    self.conduct_kv_cache = conduct_kv_cache
 
     # Init the causal mask matrix
     # 1. 先创建一个全为 1.0 的方阵
@@ -225,6 +227,23 @@ class MultiHeadSelfAttention(nn.Module):
     self.linear_v = Linear(d_model, d_model, device)
     self.linear_o = Linear(d_model, d_model, device)
 
+    # 5. Init the KV cache list of (batch, hist_seq_len, d_head), the list size is num_head
+    self.k_cache = None
+    self.v_cache = None
+    self.kv_cache_pos = 0
+
+  def reset_kv_cache(self):
+    """Make the kv cache None and reset the kv cache position
+    """
+    if self.conduct_kv_cache:
+      self.k_cache = None
+      self.v_cache = None
+      self.kv_cache_pos = 0
+
+  def set_kv_cache_mode(self, conduct_kv_cache: bool):
+    self.conduct_kv_cache = conduct_kv_cache
+    self.reset_kv_cache()
+
   def forward(
       self, x: Float[Tensor, " ... seq_len d_model"],
       token_positions: Float[Tensor, " ... seq_len"] | None=None
@@ -241,10 +260,18 @@ class MultiHeadSelfAttention(nn.Module):
     v_proj = self.linear_v(x)
     seq_len = x.shape[-2]
     # Init the position tensor
-    if self.apply_rope:
-      if token_positions is None:
-        token_positions = torch.arange(seq_len)
+    if self.apply_rope and token_positions is None:
+      if self.conduct_kv_cache:
+        token_positions = torch.arange(
+            self.kv_cache_pos, self.kv_cache_pos + seq_len, device=self.device)
+      else:
+        token_positions = torch.arange(seq_len, device=self.device)
     attention_res = []
+
+    if self.conduct_kv_cache and self.k_cache is None:
+            self.k_cache = [None] * self.num_heads
+            self.v_cache = [None] * self.num_heads
+
     for i in range(self.num_heads):
       q_i = q_proj[..., (i * self.d_k) : ((i + 1) * self.d_k)]
       k_i = k_proj[..., (i * self.d_k) : ((i + 1) * self.d_k)]
@@ -252,9 +279,34 @@ class MultiHeadSelfAttention(nn.Module):
       if self.apply_rope:
         q_i = self.rope_layer(q_i, token_positions)
         k_i = self.rope_layer(k_i, token_positions)
+
+      # Get the k and v based on cache
+      if self.conduct_kv_cache:
+        if self.k_cache[i] is None:
+          self.k_cache[i] = k_i
+          self.v_cache[i] = v_i
+        else:
+          self.k_cache[i] = torch.cat(self.k_cache[i], k_i, dim=-2)
+          self.v_cache[i] = torch.cat(self.v_cache[i], v_i, dim=-2)
+        curr_k = self.k_cache[i]
+        curr_v = self.v_cache[i]
+      else:
+        curr_k = k_i
+        curr_v = v_i
+      
+      # Init the causal mask, because curr_k, v is [..., hist+seq_len, d_head]
+      # the q is [..., seq_len, d_head]. the causal_mask should be shape of
+      # [seq_len, hist+seq_len]
+      if seq_len == 1:
+        mask = None
+      else:
+        mask = self.causal_mask[0:seq_len, 0:(seq_len+self.kv_cache_pos)]
       attention_res.append(
-          scaled_dot_product_attention(
-              q_i, k_i, v_i, mask=self.causal_mask[0:seq_len, 0:seq_len]))
+          scaled_dot_product_attention(q_i, curr_k, curr_v, mask=mask))
+    
+    # Update the cache pos to show the last cached token size
+    if self.conduct_kv_cache:
+      self.kv_cache_pos += seq_len
     
     # Concantenate the results and do the last linear projection.
     return self.linear_o(torch.cat(attention_res, dim=-1))
@@ -305,6 +357,12 @@ class TransformerBlock(nn.Module):
     self.multi_heads_attention = MultiHeadSelfAttention(
       d_model, num_heads, max_seq_len, apply_rope, theta)
     self.swi_glu_ff = PositionwiseSwiGLUFF(d_model, d_ff)
+
+  def set_kv_cache_mode(self, conduct_kv_cache:bool):
+    self.multi_heads_attention.set_kv_cache_mode(conduct_kv_cache)
+
+  def reset_kv_cache(self):
+    self.multi_heads_attention.reset_kv_cache()
 
   def forward(
       self, in_features: Float[Tensor, "batch sequence_length d_model"]
@@ -460,6 +518,14 @@ class TransformerLM(nn.Module):
     self.output_norm = RMSNorm(d_model)
     self.output_projection = Linear(d_model, vocab_size)
     
+  def set_kv_cache_mode(self, conduct_kv_cache:bool):
+    for transformer_block in self.transformer_blocks:
+      transformer_block.set_kv_cache_mode(conduct_kv_cache)
+
+  def reset_kv_cache(self):
+    for transformer_block in self.transformer_blocks:
+      transformer_block.reset_kv_cache()
+
   def forward(
       self, in_indices: Int[Tensor, " batch_size sequence_length"]
   ) -> Float[Tensor, " batch_size sequence_length vocab_size"]:
