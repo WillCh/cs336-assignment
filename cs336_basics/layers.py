@@ -286,8 +286,8 @@ class MultiHeadSelfAttention(nn.Module):
           self.k_cache[i] = k_i
           self.v_cache[i] = v_i
         else:
-          self.k_cache[i] = torch.cat(self.k_cache[i], k_i, dim=-2)
-          self.v_cache[i] = torch.cat(self.v_cache[i], v_i, dim=-2)
+          self.k_cache[i] = torch.cat([self.k_cache[i], k_i], dim=-2)
+          self.v_cache[i] = torch.cat([self.v_cache[i], v_i], dim=-2)
         curr_k = self.k_cache[i]
         curr_v = self.v_cache[i]
       else:
