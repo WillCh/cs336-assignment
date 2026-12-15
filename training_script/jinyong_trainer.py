@@ -19,8 +19,8 @@ def parse_args():
     parser.add_argument("--vocab_size", type=int, default=5000, help="词表大小 (微型测试设为 256)")
     parser.add_argument("--context_length", type=int, default=256, help="序列长度")
     parser.add_argument("--d_model", type=int, default=256, help="隐藏层维度")
-    parser.add_argument("--num_layers", type=int, default=10, help="Transformer 层数")
-    parser.add_argument("--num_heads", type=int, default=8, help="注意力头数")
+    parser.add_argument("--num_layers", type=int, default=2, help="Transformer 层数")
+    parser.add_argument("--num_heads", type=int, default=2, help="注意力头数")
     parser.add_argument("--d_ff", type=int, default=1024, help="FFN 中间层维度")
     parser.add_argument("--rope_theta", type=float, default=10000.0, help="RoPE 底数")
     
@@ -118,6 +118,10 @@ def main():
 
         # 4.5 优化器步进
         optimizer.step()
+        if step == 2:
+          ckpt_path = os.path.join(args.checkpoint_dir, f"model_step_{step}.pt")
+          save_checkpoint(model=model, optimizer=optimizer, iteration=step, out=ckpt_path)
+          print(f"💾 检查点已保存至: {ckpt_path}\n")
 
         # 4.6 打印训练日志
         if step % 20 == 0 or step == 1:

@@ -261,6 +261,8 @@ def decoding(
   model.eval()
   device = next(model.parameters()).device
   context_length = getattr(model, "max_token_len", 128)
+  model.set_kv_cache_mode(False)
+  model.reset_kv_cache()
 
   # 1. encode Prompt and convert to PyTorch Tensor: [1, seq_len]
   prompt_ids = decoder.encode(prompt)
@@ -327,8 +329,11 @@ def decoding_with_kv_cache(
 
   model.set_kv_cache_mode(True)
   model.reset_kv_cache()
-  
+  curr_pos = len(prompt_ids)
   for _ in range(max_token):
+    if curr_pos >= context_length:
+      print(f"decoding stops because the current pos is above max context length {context_length}")
+      break
     # 2. cut the inference context window if the total length > context_length
     cond_ids = curr_ids if curr_ids.size(1) <= context_length else curr_ids[:, -context_length:]
 
@@ -360,7 +365,7 @@ def decoding_with_kv_cache(
     # 7. put the inference results back to inference input
     next_token_tensor = sample_idx.view(1, 1)
     curr_ids = torch.tensor([[token_id]], dtype=torch.long, device=device)
-
+    curr_pos += 1
   # Turn off the kv cache mode
   model.set_kv_cache_mode(False)
   return decoder.decode(output_vocab_ids)

@@ -235,10 +235,9 @@ class MultiHeadSelfAttention(nn.Module):
   def reset_kv_cache(self):
     """Make the kv cache None and reset the kv cache position
     """
-    if self.conduct_kv_cache:
-      self.k_cache = None
-      self.v_cache = None
-      self.kv_cache_pos = 0
+    self.k_cache = None
+    self.v_cache = None
+    self.kv_cache_pos = 0
 
   def set_kv_cache_mode(self, conduct_kv_cache: bool):
     self.conduct_kv_cache = conduct_kv_cache
@@ -263,9 +262,9 @@ class MultiHeadSelfAttention(nn.Module):
     if self.apply_rope and token_positions is None:
       if self.conduct_kv_cache:
         token_positions = torch.arange(
-            self.kv_cache_pos, self.kv_cache_pos + seq_len, device=self.device)
+            self.kv_cache_pos, self.kv_cache_pos + seq_len, device=x.device)
       else:
-        token_positions = torch.arange(seq_len, device=self.device)
+        token_positions = torch.arange(seq_len, device=x.device)
     attention_res = []
 
     if self.conduct_kv_cache and self.k_cache is None:
