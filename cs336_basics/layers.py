@@ -148,6 +148,7 @@ class RotaryPositionalEmbedding(nn.Module):
     self.theta = theta
     self.d_k = d_k
     self.max_seq_len = max_seq_len
+    self.device = device
 
     # Init the rotation angles for each dimension
     power = torch.arange(0, d_k, 2, device=device, dtype=torch.float32) / d_k
@@ -159,6 +160,26 @@ class RotaryPositionalEmbedding(nn.Module):
         position_idx, inv_theta, "max_seq_len, dk_2 -> max_seq_len dk_2")
     self.register_buffer("cos_cached", rotation_angle.cos(), persistent=False)
     self.register_buffer("sin_cached", rotation_angle.sin(), persistent=False)
+
+  def extend_max_seq_len(self, new_max_seq_len: int, device: torch.device):
+    """Apply NTK-aware RoPE Scaling. theta'=theta*s^(d/d-2)
+    """
+    s = 1.0 * new_max_seq_len / self.max_seq_len
+    self.theta *= math.pow(s, self.d_k / (self.d_k - 2.0)) 
+    self.max_seq_len = new_max_seq_len
+    # Recompute the cached cos and sin
+    power = torch.arange(
+      0, self.d_k, 2, device=device, dtype=torch.float32) / self.d_k
+    inv_theta = 1.0 / (self.theta ** power) # shape is [dk/2]
+
+    # Generate i,k rotation matrix, whose shape is [max_seq_len, dk/2]
+    position_idx = torch.arange(
+      self.max_seq_len, device=device, dtype=torch.float32)
+    rotation_angle = einsum(
+        position_idx, inv_theta, "max_seq_len, dk_2 -> max_seq_len dk_2")
+    self.cos_cached = rotation_angle.cos()
+    self.sin_cached = rotation_angle.cos()
+
 
   def forward(self, x: torch.Tensor, token_positions: torch.Tensor) -> torch.Tensor:
     """
@@ -242,6 +263,24 @@ class MultiHeadSelfAttention(nn.Module):
   def set_kv_cache_mode(self, conduct_kv_cache: bool):
     self.conduct_kv_cache = conduct_kv_cache
     self.reset_kv_cache()
+
+
+  def extend_max_seq_len(self, new_max_seq_len: int, device: torch.device):
+    """Apply NTK-aware RoPE Scaling. theta'=theta*s^(d/d-2)
+    """
+    # 1. extend the mask matrix
+    ones_matrix = torch.ones(
+        new_max_seq_len, new_max_seq_len, dtype=torch.bool, device=device)
+    self.causal_mask = torch.tril(ones_matrix)
+
+    # 2. extend the rope layer
+    if self.apply_rope:
+      self.rope_layer.extend_max_seq_len(new_max_seq_len, device)
+
+    # 3. reset the kv cache
+    self.reset_kv_cache()
+
+
 
   def forward(
       self, x: Float[Tensor, " ... seq_len d_model"],
@@ -369,6 +408,10 @@ class TransformerBlock(nn.Module):
     x = in_features + self.multi_heads_attention(self.rms_norm_attention(in_features))
     return x + self.swi_glu_ff(self.rms_norm_ff(x))
 
+  def extend_max_seq_len(self, new_max_seq_len: int, device: torch.device):
+    """Apply NTK-aware RoPE Scaling. theta'=theta*s^(d/d-2)
+    """
+    self.multi_heads_attention.extend_max_seq_len(new_max_seq_len, device)
   
   def reset_params(
       self, weights: Dict) -> None:
@@ -524,6 +567,14 @@ class TransformerLM(nn.Module):
   def reset_kv_cache(self):
     for transformer_block in self.transformer_blocks:
       transformer_block.reset_kv_cache()
+
+  def extend_max_seq_len(self, new_max_seq_len: int, device: torch.device):
+    """Apply NTK-aware RoPE Scaling. theta'=theta*s^(d/d-2)
+    """
+    for transformer_block in self.transformer_blocks:
+      transformer_block.extend_max_seq_len(new_max_seq_len, device) 
+    self.max_token_len = new_max_seq_len
+
 
   def forward(
       self, in_indices: Int[Tensor, " batch_size sequence_length"]
