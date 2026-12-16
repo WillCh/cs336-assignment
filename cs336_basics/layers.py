@@ -740,3 +740,124 @@ class TransformerLM(nn.Module):
           weights[f"layers.{i}.ffn.w2.weight"],
           weights[f"layers.{i}.ffn.w3.weight"])
 
+
+
+class TransformerBlockWithMoe(nn.Module):
+  """𝑦 = 𝑥 + MultiHeadSelfAttention(RMSNorm(𝑥))
+  """
+
+  def __init__(
+      self, d_model: int, num_heads: int, d_ff: int,
+      max_seq_len: int=2048, theta: float = 10000,
+      num_expertise:int = 8, top_k: int=2) -> None:
+    """
+      Args:
+        d_model: int Dimensionality of the Transformer block inputs.
+        num_heads: int Number of heads to use in multi-head self-attention.
+        d_ff: int Dimensionality of the position-wise feed-forward inner layer.
+        max_seq_len: int The max seq length, which is used for rope.
+        apply_rope: bool whether apply rope for the input q and k.
+        theta: float The base of the rope ratation angle.
+    """
+    super().__init__()
+    self.d_model = d_model
+    self.num_heads = num_heads
+    self.d_ff = d_ff
+
+    # Init the layers
+    self.rms_norm_attention = RMSNorm(d_model)
+    self.rms_norm_ff = RMSNorm(d_model)
+    self.multi_heads_attention = MultiHeadSelfAttention(
+      d_model, num_heads, max_seq_len, apply_rope=True, theta=theta)
+    self.swi_glu_ff_moe = PositionwiseSwiGLUFFWithMoE(
+        d_model, d_ff, num_expertise, top_k)
+
+  def set_kv_cache_mode(self, conduct_kv_cache:bool):
+    self.multi_heads_attention.set_kv_cache_mode(conduct_kv_cache)
+
+  def reset_kv_cache(self):
+    self.multi_heads_attention.reset_kv_cache()
+
+  def forward(
+      self, in_features: Float[Tensor, "batch sequence_length d_model"]
+      ) -> Float[Tensor, "batch sequence_length d_model"]:
+    x = in_features + self.multi_heads_attention(self.rms_norm_attention(in_features))
+    res, aux_loss = self.swi_glu_ff_moe(self.rms_norm_ff(x))
+    return x + res, aux_loss
+
+  def extend_max_seq_len(self, new_max_seq_len: int, device: torch.device):
+    """Apply NTK-aware RoPE Scaling. theta'=theta*s^(d/d-2)
+    """
+    self.multi_heads_attention.extend_max_seq_len(new_max_seq_len, device)
+  
+
+class TransformerLMWithMoe(nn.Module):
+  """𝑦 = 𝑥 + MultiHeadSelfAttention(RMSNorm(𝑥))
+  """
+  def __init__(
+      self, vocab_size: int, context_length: int, num_layers: int,
+      d_model: int, num_heads: int, d_ff: int, rope_theta: float,
+      num_expertise:int, top_k) -> None:
+    """
+      Args:
+        vocab_size: int The size of the vocabulary, necessary for determining the
+          dimensionality of the token embedding matrix.
+        context_length: int The maximum context length, necessary for determining
+          the dimensionality of the RoPE sin and cos buffer.
+        num_layers: int The number of Transformer blocks to use.
+        d_model (int): The dimensionality of the model embeddings and sublayer outputs.
+        num_heads (int): Number of heads to use in multi-headed attention. `d_model` must be
+          evenly divisible by `num_heads`.
+        d_ff (int): Dimensionality of the feed-forward inner layer.
+        rope_theta (float): The RoPE $\\Theta$ parameter.
+    """
+    super().__init__()
+    self.vocab_size = vocab_size
+    self.max_token_len = context_length
+    self.num_layers = num_layers
+    self.d_model = d_model
+    self.num_heads = num_heads
+    self.d_ff = d_ff
+    self.rope_theta = rope_theta
+    self.num_expertise = num_expertise
+    self.top_k = top_k
+
+    self.embedding = Embedding(vocab_size, d_model)
+    self.transformer_blocks = nn.ModuleList([
+        TransformerBlockWithMoe(
+            d_model, num_heads, d_ff, context_length,
+            theta=rope_theta,
+            num_expertise=num_expertise, 
+            top_k=top_k) for i in range(num_layers)])
+    self.output_norm = RMSNorm(d_model)
+    self.output_projection = Linear(d_model, vocab_size)
+    
+  def set_kv_cache_mode(self, conduct_kv_cache:bool):
+    for transformer_block in self.transformer_blocks:
+      transformer_block.set_kv_cache_mode(conduct_kv_cache)
+
+  def reset_kv_cache(self):
+    for transformer_block in self.transformer_blocks:
+      transformer_block.reset_kv_cache()
+
+  def extend_max_seq_len(self, new_max_seq_len: int, device: torch.device):
+    """Apply NTK-aware RoPE Scaling. theta'=theta*s^(d/d-2)
+    """
+    for transformer_block in self.transformer_blocks:
+      transformer_block.extend_max_seq_len(new_max_seq_len, device) 
+    self.max_token_len = new_max_seq_len
+
+
+  def forward(
+      self, in_indices: Int[Tensor, " batch_size sequence_length"]
+  ) -> Float[Tensor, " batch_size sequence_length vocab_size"]:
+    x = self.embedding(in_indices)
+    aux_loss_total = torch.zeros(1)
+    for transformer_block in self.transformer_blocks:
+      x, aux_loss = transformer_block(x)
+      aux_loss_total += aux_loss
+    x = self.output_norm(x)
+    # x shape is [batch_size seq_len d_model]
+    x = self.output_projection(x)
+    # x shape is [batch_size seq_len vocab_size]
+    return x, aux_loss_total
