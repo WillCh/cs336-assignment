@@ -254,7 +254,8 @@ def decoding(
     model: torch.nn.Module, 
     decoder: BPETokenlizer,
     stop_sequence:str ="\n\n",
-    top_p_threshold:float=-1) -> str:
+    top_p_threshold:float=-1,
+    has_moe:bool=False) -> str:
   """
   """
   # to make the layers in the model in the inference status
@@ -275,7 +276,10 @@ def decoding(
     cond_ids = curr_ids if curr_ids.size(1) <= context_length else curr_ids[:, -context_length:]
 
     # 3. get Logits: [1, seq_len, vocab_size]
-    logit_output = model(cond_ids)
+    if has_moe:
+      logit_output, _ = model(cond_ids)
+    else:
+      logit_output = model(cond_ids)
 
     # 4. get the last inference position's Logit: [vocab_size]
     next_token_logits = logit_output[0, -1, :]
@@ -313,7 +317,8 @@ def decoding_with_kv_cache(
     model: torch.nn.Module, 
     decoder: BPETokenlizer,
     stop_sequence:str ="\n\n",
-    top_p_threshold:float=-1) -> str:
+    top_p_threshold:float=-1,
+    has_moe:bool=False) -> str:
   """
   """
   # to make the layers in the model in the inference status
@@ -338,7 +343,10 @@ def decoding_with_kv_cache(
     cond_ids = curr_ids if curr_ids.size(1) <= context_length else curr_ids[:, -context_length:]
 
     # 3. get Logits: [1, seq_len, vocab_size]
-    logit_output = model(cond_ids)
+    if has_moe:
+      logit_output, _ = model(cond_ids)
+    else:
+      logit_output = model(cond_ids)
 
     # 4. get the last inference position's Logit: [vocab_size]
     next_token_logits = logit_output[0, -1, :]
