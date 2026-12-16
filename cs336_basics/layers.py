@@ -3,6 +3,8 @@ import torch.nn as nn
 import math
 import einops
 import numpy as np
+
+import torch.nn.functional as F
 from einops import rearrange, einsum
 from torch import Tensor
 from jaxtyping import Bool, Float, Int, Int64
@@ -365,6 +367,89 @@ class MultiHeadSelfAttention(nn.Module):
     self.linear_k.set_weights(k_proj_weight)
     self.linear_v.set_weights(v_proj_weight)
     self.linear_o.set_weights(o_proj_weight)
+
+
+
+class PositionwiseSwiGLUFFWithMoE(nn.Module):
+  """Build MOE Layer with aux loss
+  """
+  def __init__(
+      self, d_model: int, d_ff: int, num_expertise:int,
+      top_k: int, device=None, dtype=None) -> None:
+    super().__init__()
+    self.d_model = d_model
+    self.d_ff = d_ff
+    self.num_expertise = num_expertise
+    self.top_k = top_k
+
+    # Init the param for the gate function
+    self.gate_weight = nn.Parameter(
+        torch.empty(num_expertise, d_model, device=device, dtype=dtype)
+    )
+
+    # Init the expertise network
+    d_ff_per_head = math.ceil(d_ff / num_expertise)
+    self.expertise = [
+        PositionwiseSwiGLUFF(
+            d_model, d_ff_per_head, device, dtype)
+         for i in range(num_expertise)]
+
+
+  def forward(
+      self, x: Float[Tensor, " ... seq_len d_model"]
+      ) -> Float[Tensor, "... seq_len d d_model"]:
+    # Use flat tensor
+    orgin_shape = x.shape
+    flat_x = x.view(-1, self.d_model)
+    num_tokens = flat_x.shape[0]
+
+    # Compute the gate likelihood
+    gate_input = einsum(
+        flat_x, self.gate_weight,
+        "N d_model, num_exp d_model -> N num_exp")
+
+    # likelihood shape is [N, num_exp]
+    likelihood = softmax(gate_input, dim=-1)
+
+    # top_val and top_index shape is [N, top_k]
+    topk_likelihood, top_index = torch.topk(
+        likelihood, k=self.top_k, dim=-1, largest=True)
+
+    # normalize the likelihood, shape is [N, top_k]
+    norm_likelihood = topk_likelihood / torch.sum(topk_likelihood, dim=-1, keepdim=True)
+
+    # dim is [N, d_model]
+    res = torch.zeros_like(flat_x)
+    for k in range(self.top_k):
+      top_kth_idx = top_index[:, k] # shape is [N]
+      top_kth_weight = norm_likelihood[:, k].unsqueeze(-1) # shape is [N, 1]
+      for exp_id, expertise in enumerate(self.expertise):
+        exp_mask = (top_kth_idx == exp_id)
+        if exp_mask.any():
+          selected_token = flat_x[exp_mask]
+          # shape is [num_selected, d_model]
+          expertise_res = expertise(selected_token)
+          res[exp_mask] += expertise_res * top_kth_weight[exp_mask]
+
+    # compute the aux loss, the formular is swtich balance loss + z-loss
+    # The switch balance loss is sum (f_e * p_e)
+    # f_e: 物理路由到专家 e 的 Token 比例 (离散不可导，需要 detach)
+    # P_e: 模型分配给专家 e 的平均 Softmax 概率 (连续可导)
+    expert_mask = F.one_hot(
+        top_index, num_classes=self.num_expertise).float() # [N, top_k, num_exp]
+    tokens_per_expert = expert_mask.sum(dim=(0, 1)) # [num_exp]
+    f = (tokens_per_expert / (num_tokens * self.top_k)).detach()
+    P = likelihood.mean(dim=0) # [E]
+    balancing_loss = self.num_expertise * torch.sum(f * P)
+
+    # compute the z-loss
+    log_z = torch.logsumexp(likelihood, dim=-1)
+    z_loss = torch.mean(log_z ** 2)
+
+    # combine two aux loss
+    total_aux_loss = 0.01 * balancing_loss + 0.001 * z_loss
+
+    return res.view(orgin_shape), total_aux_loss
 
 
 class TransformerBlock(nn.Module):
