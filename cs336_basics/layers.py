@@ -383,16 +383,15 @@ class PositionwiseSwiGLUFFWithMoE(nn.Module):
     self.top_k = top_k
 
     # Init the param for the gate function
-    self.gate_weight = nn.Parameter(
-        torch.empty(num_expertise, d_model, device=device, dtype=dtype)
-    )
+    self.gate_linear = Linear(
+        d_model, num_expertise, device=device, dtype=dtype)
 
     # Init the expertise network
     d_ff_per_head = math.ceil(d_ff / num_expertise)
-    self.expertise = [
+    self.expertise = nn.ModuleList([
         PositionwiseSwiGLUFF(
             d_model, d_ff_per_head, device, dtype)
-         for i in range(num_expertise)]
+         for i in range(num_expertise)])
 
 
   def forward(
@@ -404,9 +403,7 @@ class PositionwiseSwiGLUFFWithMoE(nn.Module):
     num_tokens = flat_x.shape[0]
 
     # Compute the gate likelihood
-    gate_input = einsum(
-        flat_x, self.gate_weight,
-        "N d_model, num_exp d_model -> N num_exp")
+    gate_input = self.gate_linear(flat_x)
 
     # likelihood shape is [N, num_exp]
     likelihood = softmax(gate_input, dim=-1)
@@ -443,7 +440,7 @@ class PositionwiseSwiGLUFFWithMoE(nn.Module):
     balancing_loss = self.num_expertise * torch.sum(f * P)
 
     # compute the z-loss
-    log_z = torch.logsumexp(likelihood, dim=-1)
+    log_z = torch.logsumexp(gate_input, dim=-1)
     z_loss = torch.mean(log_z ** 2)
 
     # combine two aux loss
@@ -852,7 +849,7 @@ class TransformerLMWithMoe(nn.Module):
       self, in_indices: Int[Tensor, " batch_size sequence_length"]
   ) -> Float[Tensor, " batch_size sequence_length vocab_size"]:
     x = self.embedding(in_indices)
-    aux_loss_total = torch.zeros(1)
+    aux_loss_total = 0.0
     for transformer_block in self.transformer_blocks:
       x, aux_loss = transformer_block(x)
       aux_loss_total += aux_loss

@@ -7,7 +7,7 @@ import torch
 import torch.nn as nn
 
 # 从你自己的模块中导入已实现的组件
-from cs336_basics.layers import TransformerLM
+from cs336_basics.layers import TransformerLM, TransformerLMWithMoe
 from cs336_basics.utils import (get_lr_cosine_schedule, cross_entropy,
   gradient_clipping, data_loading, save_checkpoint, load_checkpoint
 )
@@ -19,14 +19,17 @@ def parse_args():
     parser.add_argument("--vocab_size", type=int, default=5000, help="词表大小 (微型测试设为 256)")
     parser.add_argument("--context_length", type=int, default=256, help="序列长度")
     parser.add_argument("--d_model", type=int, default=256, help="隐藏层维度")
-    parser.add_argument("--num_layers", type=int, default=2, help="Transformer 层数")
-    parser.add_argument("--num_heads", type=int, default=2, help="注意力头数")
-    parser.add_argument("--d_ff", type=int, default=1024, help="FFN 中间层维度")
+    parser.add_argument("--num_layers", type=int, default=8, help="Transformer 层数")
+    parser.add_argument("--num_heads", type=int, default=8, help="注意力头数")
+    parser.add_argument("--d_ff", type=int, default=4096, help="FFN 中间层维度")
     parser.add_argument("--rope_theta", type=float, default=10000.0, help="RoPE 底数")
-    
+    parser.add_argument("--num_expertise", type=int, default=8, help="RoPE 底数")
+    parser.add_argument("--top_k", type=int, default=2, help="RoPE 底数")
+
+
     # 优化器与训练超参数
     parser.add_argument("--batch_size", type=int, default=64, help="Batch Size")
-    parser.add_argument("--max_iters", type=int, default=2800, help="总训练迭代步数")
+    parser.add_argument("--max_iters", type=int, default=3000, help="总训练迭代步数")
     parser.add_argument("--lr", type=float, default=1e-3, help="最高学习率")
     parser.add_argument("--min_lr", type=float, default=1e-4, help="余弦退火最小学习率")
     parser.add_argument("--warmup_iters", type=int, default=200, help="预热步数")
@@ -50,15 +53,18 @@ def estimate_loss(model, dataset, args, criterion):
     """在验证集上评估平均损失和困惑度 (PPL)"""
     model.eval()
     losses = []
+    aux_losses = []
     for _ in range(args.eval_iters):
         x, y = data_loading(dataset, args.batch_size, args.context_length, args.device)
-        logits = model(x) # (B, L, V)
+        logits, aux = model(x) # (B, L, V)
         loss = criterion(logits.view(-1, args.vocab_size), y.view(-1))
         losses.append(loss.item())
+        aux_losses.append(aux.item())
     model.train()
     mean_loss = float(np.mean(losses))
+    mean_aux_loss = float(np.mean(aux_losses))
     ppl = math.exp(min(mean_loss, 20.0)) # 避免溢出
-    return mean_loss, ppl
+    return mean_loss, mean_aux_loss, ppl
 
 
 def main():
@@ -71,7 +77,7 @@ def main():
     valid_data = np.memmap(args.valid_data_path, dtype=np.int32, mode="r")
 
     # 2. 实例化模型
-    model = TransformerLM(
+    model = TransformerLMWithMoe(
         vocab_size=args.vocab_size,
         context_length=args.context_length,
         num_layers=args.num_layers,
@@ -79,6 +85,8 @@ def main():
         num_heads=args.num_heads,
         d_ff=args.d_ff,
         rope_theta=args.rope_theta,
+        num_expertise=args.num_expertise,
+        top_k=args.top_k
     ).to(args.device)
 
     # 3. 参数分组与 AdamW 实例化
@@ -109,8 +117,8 @@ def main():
 
         # 4.3 前向传播与损失计算
         optimizer.zero_grad(set_to_none=True)
-        logits = model(x)  # (B, L, V)
-        loss = cross_entropy(logits.view(-1, args.vocab_size), y.view(-1))
+        logits, aux_loss = model(x)  # (B, L, V)
+        loss = aux_loss + cross_entropy(logits.view(-1, args.vocab_size), y.view(-1))
 
         # 4.4 反向传播与梯度裁剪
         loss.backward()
@@ -132,8 +140,9 @@ def main():
 
         # 4.7 定期评估与检查点保存
         if step % args.eval_interval == 0 or step == args.max_iters:
-            val_loss, val_ppl = estimate_loss(model, valid_data, args, criterion)
-            print(f"\n📊 [Eval @ Step {step}] Valid Loss: {val_loss:.4f} | Valid PPL: {val_ppl:.2f}\n")
+            val_loss, aux_loss, val_ppl = estimate_loss(
+              model, valid_data, args, criterion)
+            print(f"\n📊 [Eval @ Step {step}] Valid Loss: {val_loss:.4f} | Aux Loss: {aux_loss:.4f}| Valid PPL: {val_ppl:.2f}\n")
 
             # 保存模型 Checkpoint
             ckpt_path = os.path.join(args.checkpoint_dir, f"model_step_{step}.pt")
