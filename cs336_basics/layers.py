@@ -1054,3 +1054,49 @@ class HeadwiseGatedLinearAttention(nn.Module):
     attention = rearrange(attention, "batch num_heads d_v -> batch (num_heads d_v)").unsqueeze(1)
     return self.o_proj(attention)
 
+
+class TransformerLinearGateAttentionBlock(nn.Module):
+  """y = x + MultiHeadSelfAttention(RMSNorm(x))
+    output = y + positionwise swiGLUFF(RMSNorm(y))
+  """
+  def __init__(
+      self, d_model: int, num_heads: int, d_ff: int,
+      chunk_size: int, num_expertise: int, top_k: int,
+      device: torch.device | None = None) -> None:
+    """
+      Args:
+        d_model: int Dimensionality of the Transformer block inputs.
+        num_heads: int Number of heads to use in multi-head self-attention.
+        d_ff: int Dimensionality of the position-wise feed-forward inner layer.
+        chunk_size: The size of chunk in linear gate attention
+        device: the type of device
+    """
+    super().__init__()
+    self.d_model = d_model
+    self.num_heads = num_heads
+    self.d_ff = d_ff
+    self.chunk_size = chunk_size
+
+    # Init the layers
+    self.rms_norm_attention = RMSNorm(d_model)
+    self.rms_norm_ff = RMSNorm(d_model)
+    self.linear_gated_multi_heads_attention = HeadwiseGatedLinearAttention(
+      d_model, num_heads, chunk_size, device)
+    self.swi_glu_ff_moe = PositionwiseSwiGLUFFWithMoE(
+        d_model, d_ff, num_expertise, top_k)
+
+  def set_inference_state(self, conduct_inference:bool):
+    self.linear_gated_multi_heads_attention.set_apply_chunk_forward(
+        not conduct_inference)
+    if conduct_inference:
+      self.reset_state()
+  def reset_state(self):
+    self.linear_gated_multi_heads_attention.reset_state()
+
+  def forward(
+      self, in_features: Float[Tensor, "batch sequence_length d_model"]
+      ) -> Float[Tensor, "batch sequence_length d_model"]:
+    x = in_features + self.linear_gated_multi_heads_attention(
+        self.rms_norm_attention(in_features))
+    res, aux_loss = self.swi_glu_ff_moe(self.rms_norm_ff(x))
+    return x + res, aux_loss
