@@ -1088,8 +1088,8 @@ class TransformerLinearGateAttentionBlock(nn.Module):
   def set_inference_state(self, conduct_inference:bool):
     self.linear_gated_multi_heads_attention.set_apply_chunk_forward(
         not conduct_inference)
-    if conduct_inference:
-      self.reset_state()
+    self.linear_gated_multi_heads_attention.reset_state()
+  
   def reset_state(self):
     self.linear_gated_multi_heads_attention.reset_state()
 
@@ -1100,3 +1100,108 @@ class TransformerLinearGateAttentionBlock(nn.Module):
         self.rms_norm_attention(in_features))
     res, aux_loss = self.swi_glu_ff_moe(self.rms_norm_ff(x))
     return x + res, aux_loss
+
+
+class TransformerLMWithLgaMoe(nn.Module):
+  """we assume the number of the tranfomer block is time of 4, and there are
+  3 lga and 1 full attention layer for every 4 layers.
+  """
+  def __init__(
+      self, vocab_size: int, context_length: int, num_layers: int,
+      d_model: int, num_heads: int, d_ff: int, rope_theta: float,
+      num_expertise:int, top_k: int, chunk_size: int,
+      device: torch.device | None = None) -> None:
+    """
+      Args:
+        vocab_size: int The size of the vocabulary, necessary for determining the
+          dimensionality of the token embedding matrix.
+        context_length: int The maximum context length, necessary for determining
+          the dimensionality of the RoPE sin and cos buffer.
+        num_layers: int The number of Transformer blocks to use.
+        d_model (int): The dimensionality of the model embeddings and sublayer outputs.
+        num_heads (int): Number of heads to use in multi-headed attention. `d_model` must be
+          evenly divisible by `num_heads`.
+        d_ff (int): Dimensionality of the feed-forward inner layer.
+        rope_theta (float): The RoPE $\\Theta$ parameter.
+        num_expertise: the size of MOE expertise
+        top_k: how many expertise to activate in MOE
+        chunk_size: the size of the linear gate attention chunk
+    """
+    super().__init__()
+    self.vocab_size = vocab_size
+    self.max_token_len = context_length
+    self.num_layers = num_layers
+    self.d_model = d_model
+    self.num_heads = num_heads
+    self.d_ff = d_ff
+    self.rope_theta = rope_theta
+    self.num_expertise = num_expertise
+    self.top_k = top_k
+    self.chunk_size = chunk_size
+    assert num_layers % 4 == 0
+
+    self.embedding = Embedding(vocab_size, d_model)
+    transformer_list = []
+    for i in range(int(num_layers / 4)):
+      transformer_list.append(
+          TransformerLinearGateAttentionBlock(
+              d_model, num_heads, d_ff, chunk_size, num_expertise, 
+              top_k, device))
+      transformer_list.append(
+          TransformerLinearGateAttentionBlock(
+              d_model, num_heads, d_ff, chunk_size, num_expertise, 
+              top_k, device))
+      transformer_list.append(
+          TransformerLinearGateAttentionBlock(
+              d_model, num_heads, d_ff, chunk_size, num_expertise, 
+              top_k, device))
+      transformer_list.append(
+          TransformerBlockWithMoe(
+            d_model, num_heads, d_ff, context_length, theta=rope_theta,
+            num_expertise=num_expertise, top_k=top_k))
+    self.transformer_blocks = nn.ModuleList(transformer_list)
+    self.output_norm = RMSNorm(d_model)
+    self.output_projection = Linear(d_model, vocab_size)
+    
+
+  def set_inference_mode(self):
+    """Make full attention layer kv cache mode, make the linear attention layer
+    lstm decode.
+    """
+    for transformer_block in self.transformer_blocks:
+      if isinstance(transformer_block, TransformerBlockWithMoe):
+        transformer_block.set_kv_cache_mode(True)
+        transformer_block.reset_kv_cache()
+      if isinstance(transformer_block, TransformerLinearGateAttentionBlock):
+        transformer_block.set_inference_state(True)
+
+  def set_training_mode(self):
+    for transformer_block in self.transformer_blocks:
+      if isinstance(transformer_block, TransformerBlockWithMoe):
+        transformer_block.set_kv_cache_mode(False)
+        transformer_block.reset_kv_cache()
+      if isinstance(transformer_block, TransformerLinearGateAttentionBlock):
+        transformer_block.set_inference_state(False)
+
+  def extend_max_seq_len(self, new_max_seq_len: int, device: torch.device):
+    """Apply NTK-aware RoPE Scaling. theta'=theta*s^(d/d-2)
+    """
+    for transformer_block in self.transformer_blocks:
+      if isinstance(transformer_block, TransformerBlockWithMoe):
+        transformer_block.extend_max_seq_len(new_max_seq_len, device) 
+    self.max_token_len = new_max_seq_len
+
+
+  def forward(
+      self, in_indices: Int[Tensor, " batch_size sequence_length"]
+  ) -> Float[Tensor, " batch_size sequence_length vocab_size"]:
+    x = self.embedding(in_indices)
+    aux_loss_total = 0.0
+    for transformer_block in self.transformer_blocks:
+      x, aux_loss = transformer_block(x)
+      aux_loss_total += aux_loss
+    x = self.output_norm(x)
+    # x shape is [batch_size seq_len d_model]
+    x = self.output_projection(x)
+    # x shape is [batch_size seq_len vocab_size]
+    return x, aux_loss_total
