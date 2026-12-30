@@ -16,13 +16,14 @@ from cs336_basics.optimizer import AdamW
 """
 Assume the token training size is 15,000,000
 Assume the 20 token -> 1 param, we need 800,000 size model
-Assume we use 8 layers, then we need d_model 512
-Then d_ff = d_model * 8 / 3 = 1024
+Assume we use 8 layers, then we need d_model 256
+Then d_ff = d_model * 8 / 3 = 682 -> 1024
 The approx each layer we have:
+  rsm: 256
   Qkvo: 256x256x4 = 262,144
-  ffl: 256x1024x3 = 786,432
-  total = 1,048,576
-total we have 1M*8=8M
+  ffl: 256x1024x3x8(expertise) = 6,291,456
+  total = 6.5M
+total we have 6.5M*8=52M
 context_length = 512 batch size = 64
 then 1 epoh is 15,000,000 / 512/64 = 450 steps
 4 epoh is 1800 steps
