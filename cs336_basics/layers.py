@@ -858,3 +858,199 @@ class TransformerLMWithMoe(nn.Module):
     x = self.output_projection(x)
     # x shape is [batch_size seq_len vocab_size]
     return x, aux_loss_total
+
+
+class HeadwiseGatedLinearAttention(nn.Module):
+  """Implement the headwise GLA. It has two forward mode: chunk based and token based.
+  The chunk based is used in the training process to utilize the GPU and use the learnt
+  degration matrix. The token based is used in the inference stage like LSTM.
+  The headwise means the distance dependent decay param is the same for all the dimension.
+  Note, given we will learn the postion impacts in the gate function, we don't need
+  postional embedding. We also assume the RMSNorm will be applied by the caller.
+  """
+  def __init__(
+      self, d_model: int, num_heads: int, chunk_size: int = 64,
+      device: torch.device | None = None):
+    """Constructor for the class.
+      Args:
+        d_model: the total dimension of the attention layer
+        num_heads: the num of the attention heads
+        chunk_size: the token size of the sub_chunk
+        device: the type of the device
+    """
+    super().__init__()
+    self.d_model = d_model
+    self.num_heads = num_heads
+    self.chunk_size = chunk_size
+    self.d_head = int(d_model / num_heads)
+
+    # Init the projection layer
+    self.q_proj = Linear(d_model, d_model, device)
+    self.k_proj = Linear(d_model, d_model, device)
+    self.v_proj = Linear(d_model, d_model, device)
+    self.o_proj = Linear(d_model, d_model, device)
+    # Init the gate projection layer, note: each heads have different gate func.
+    self.gate_proj = Linear(d_model, num_heads, device)
+
+    # Init the casulity mask for each chunk
+    ones_matrix = torch.ones(
+        chunk_size, chunk_size, dtype=torch.bool, device=device)
+
+    # 2. 使用 torch.tril (Triangular Lower) 提取下三角部分
+    # 物理效果：主对角线及其左下角保持原值 (1)，右上角全部强行抹零 (0)
+    causal_mask = torch.tril(ones_matrix)
+    self.register_buffer("causal_mask", causal_mask, persistent=False)
+    self.apply_chunk_forward = True
+    self.state = None
+
+  def forward(
+      self, x: Float[Tensor, "batch seq_len d_model"]
+      ) -> Float[Tensor, "batch seq_len d_model"]:
+    if self.apply_chunk_forward:
+      return self.chunk_forward(x)
+
+    return self.lstm_forward(x)
+
+  def set_apply_chunk_forward(self, apply_chunk_forward: bool):
+    self.apply_chunk_forward = apply_chunk_forward
+
+  def chunk_forward(
+      self, x: Float[Tensor, "batch seq_len d_model"]
+      ) -> Float[Tensor, "batch seq_len d_model"]:
+    """Compute the forward chunk by chunk, inside each chunk, we computes the
+    decay mask matrix, and apply attention. Across the chunk, we pass the state
+    to the next chunk as the initial state.
+    """
+    batch_size, seq_len, _ = x.shape
+    assert seq_len % self.chunk_size == 0
+    num_chunk = int(seq_len / self.chunk_size)
+    gate = rearrange(
+        self.gate_proj(x),
+        'batch (num_chunk chunk_size) num_heads -> batch num_heads num_chunk chunk_size',
+        num_chunk=num_chunk, chunk_size=self.chunk_size)
+    # The shape of the g is [batch, num_heads, num_chunk, chunk_size]
+    g = -F.softplus(gate)
+    # step 1: project the input to get the QKV matrix for the inputs, and reshape
+    # them into the chunk size [batch, num_heads, num_chunk, chunk_size, d_head]
+    q = rearrange(
+        self.q_proj(x), 
+        'batch (num_chunk chunk_size) (num_heads d_head) -> batch num_heads num_chunk chunk_size d_head',
+        num_chunk=num_chunk, chunk_size=self.chunk_size, num_heads=self.num_heads, d_head=self.d_head)
+    k = rearrange(
+        self.k_proj(x), 
+        'batch (num_chunk chunk_size) (num_heads d_head) -> batch num_heads num_chunk chunk_size d_head',
+        num_chunk=num_chunk, chunk_size=self.chunk_size, num_heads=self.num_heads, d_head=self.d_head)
+    v = rearrange(
+        self.v_proj(x), 
+        'batch (num_chunk chunk_size) (num_heads d_head) -> batch num_heads num_chunk chunk_size d_head',
+        num_chunk=num_chunk, chunk_size=self.chunk_size, num_heads=self.num_heads, d_head=self.d_head)
+
+    # Construct the gate matrix:
+    # step 1: get the cumsum of the gate rate, which notated as G, whose shape is
+    # [batch, num_heads, num_chunk, chunk_size]
+    G_cum = torch.cumsum(g, dim = -1)
+
+    # step 2: use the G_i - G_j and torch's boardcast to get the sum_k_ij g_k
+    # Shape of decay is [batch, num_heads, num_chunk, chunk_size, chunk_size]
+    decay = (
+        rearrange(G_cum,
+                  'batch num_heads num_chunk chun_size -> batch num_heads num_chunk chun_size 1') -
+        rearrange(G_cum,
+                  'batch num_heads num_chunk chun_size -> batch num_heads num_chunk 1 chun_size'))
+
+    # step 3: use the causality mask to make it as a lower trangle matrix
+    chunk_mask = torch.where(self.causal_mask, torch.exp(decay), 0.0)
+
+    # compute the intra chunk attention.
+    qk = einsum(q, k, "... chunk_size_q d, ... chunk_size_k d -> ... chunk_size_q chunk_size_k")
+    intra_attention = einsum(
+        einsum(
+            qk, chunk_mask,
+            '... chunk_size_q chunk_size_k, ... chunk_size_q chunk_size_k -> ... chunk_size_q chunk_size_k'),
+        v, '... chunk_size_q chunk_size_k, ... chunk_size_k d -> ... chunk_size_q d')
+
+    # Compute the inter-chunk attention. We need to compute the S_t = S_t-1 * decay + k_t*v_t
+    # step 1: we compute the sum_i k_i*v_i*decay_i for each intra chunk component to get the
+    # state contribution to the end of the chunk for each chunk. The shape should be
+    # [batch, num_heads, num_chunk, d, d]
+    # step 1.1: we first to get the last chunk decay [batch, num_heads, num_chunk]
+    end_chunk_decay = G_cum[:, :, :, -1]
+    # step 1.2: we subtract the G_cum to get the each token's decay from current idx to end of the chunk
+    chunk_decay_from_i_to_end = torch.exp(end_chunk_decay.unsqueeze(-1) - G_cum)
+    # step 1.3: we then multiple the k v with chunk decay from i to end of chunk
+    k_to_chunk_end = einsum(
+        k, chunk_decay_from_i_to_end,
+        "batch num_heads num_chunk chunk_size d_head, batch num_heads num_chunk chunk_size -> batch num_heads num_chunk chunk_size d_head")
+    delta_S = einsum(k_to_chunk_end, v, "... chunk_size d_head_k, ... chunk_size d_head_q -> ... d_head_k d_head_q")
+
+    # step 2: we iterate from t = 0 to end to get the S_t (each S_t has shape:
+    # [batch, num_heads, d, d])
+    # step 2.1: get the total chunk decay, whose shape is [batch num_heads num_chunk]
+    end_chunk_decay_rate = torch.exp(end_chunk_decay)
+    # step 2.2: have the for loop to iterate to get the State_t and compute the outer_attention
+    # contributions
+    inter_chunk_attention_list = []
+    state_at_beginning_chunk = torch.zeros(
+        batch_size, self.num_heads, self.d_head, self.d_head,
+        device=x.device, dtype=x.dtype)
+    for i in range(num_chunk):
+      # step 2.3: we multiple the q with above decayed States to get the final inter-chunk attention
+      # the shape should be [batch, num_heads, chunk_size, d]. the q[:, :, i] we get tensor slice
+      # [batch, num_heads, chunk_size, d_head] and G_cum is [batch, num_heads, chunk_size]. We need to
+      # first decay the q in the current the chunk from beginning to current intra chunk index.
+      q_decay = q[:, :, i] * torch.exp(G_cum[:, :, i]).unsqueeze(-1)
+      inter_chunk_attention_list.append(einsum(
+          q_decay, state_at_beginning_chunk,
+          "batch num_heads chunk_size d, batch num_heads d d_output -> batch num_heads chunk_size d_output"))
+
+      # we iterate to get the next state at beginning of current chunk
+      state_at_beginning_chunk = state_at_beginning_chunk * end_chunk_decay_rate[:, :, i].unsqueeze(-1).unsqueeze(-1) + delta_S[:, :, i]
+
+    # Step 3: stack the inter_chunk_attention as tensor and sum with intra_chunk_attention
+    # shape is batch num_heads num_chunk chunk_size d_head
+    inter_chunk_attention = torch.stack(inter_chunk_attention_list, dim=2)
+    final_attention = intra_attention + inter_chunk_attention
+    final_attention = rearrange(final_attention, "batch num_heads num_chunk chunk_size d_head -> batch (num_chunk chunk_size) (num_heads d_head)")
+    return self.o_proj(final_attention)
+
+
+  def reset_state(self) -> None:
+    """Reset the interal state tensor as zero for the new query decoding.
+    """
+    self.state = None
+  
+  def lstm_forward(
+      self, x: Float[Tensor, "batch 1 d_model"]
+      ) -> Float[Tensor, "batch 1 d_model"]:
+    """The previous state is stored as the internal variable of this class.
+    """
+    batch, _, _ = x.shape
+    x = x.squeeze(1)  # shape of x is [batch d_model]
+    # The shape of q/k/v is batch 1 num_heads d_head
+    q = rearrange(
+        self.q_proj(x),
+        "batch (num_heads d_heads) -> batch num_heads d_heads", 
+        d_heads=self.d_head, num_heads=self.num_heads)
+    k = rearrange(
+        self.k_proj(x),
+        "batch (num_heads d_heads) -> batch num_heads d_heads", 
+        d_heads=self.d_head, num_heads=self.num_heads)
+    v = rearrange(
+        self.v_proj(x),
+        "batch (num_heads d_heads) -> batch num_heads d_heads", 
+        d_heads=self.d_head, num_heads=self.num_heads)
+    
+    # Get the gate and decay for the current steps
+    gate = self.gate_proj(x)
+    # The shape of the decay is [batch, num_heads, 1, 1]
+    g = -F.softplus(gate)
+    decay = torch.exp(g).unsqueeze(-1).unsqueeze(-1)
+    if self.state is None:
+      self.state = torch.zeros(
+          batch, self.num_heads, self.d_head, self.d_head,
+          device=x.device, dtype=x.dtype)
+    self.state = self.state * decay + einsum(k, v, "batch num_heads d_k, batch num_heads d_v -> batch num_heads d_k d_v")
+    attention = einsum(q, self.state, "batch num_heads d_heads, batch num_heads d_heads d_v -> batch num_heads d_v")
+    attention = rearrange(attention, "batch num_heads d_v -> batch (num_heads d_v)").unsqueeze(1)
+    return self.o_proj(attention)
+
