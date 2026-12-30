@@ -43,8 +43,8 @@ def parse_args():
     # 优化器与训练超参数
     parser.add_argument("--batch_size", type=int, default=64, help="Batch Size")
     parser.add_argument("--max_iters", type=int, default=4000, help="总训练迭代步数")
-    parser.add_argument("--lr", type=float, default=1e-3, help="最高学习率")
-    parser.add_argument("--min_lr", type=float, default=1e-4, help="余弦退火最小学习率")
+    parser.add_argument("--lr", type=float, default=5e-4, help="最高学习率")
+    parser.add_argument("--min_lr", type=float, default=1e-5, help="余弦退火最小学习率")
     parser.add_argument("--warmup_iters", type=int, default=200, help="预热步数")
     parser.add_argument("--weight_decay", type=float, default=0.1, help="解耦权重衰减系数")
     parser.add_argument("--max_norm", type=float, default=1.0, help="梯度裁剪最大范数")
