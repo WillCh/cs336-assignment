@@ -892,6 +892,9 @@ class HeadwiseGatedLinearAttention(nn.Module):
     # Init the gate projection layer, note: each heads have different gate func.
     self.gate_proj = Linear(d_model, num_heads, device)
 
+    # Adds a RMS norma for the lga output
+    self.rms_norm = RMSNorm(d_model, device=device)
+
     # Init the casulity mask for each chunk
     ones_matrix = torch.ones(
         chunk_size, chunk_size, dtype=torch.bool, device=device)
@@ -959,7 +962,9 @@ class HeadwiseGatedLinearAttention(nn.Module):
                   'batch num_heads num_chunk chun_size -> batch num_heads num_chunk 1 chun_size'))
 
     # step 3: use the causality mask to make it as a lower trangle matrix
-    chunk_mask = torch.where(self.causal_mask, torch.exp(decay), 0.0)
+    # we fill the masked out element as -inf first
+    decay = decay.masked_fill(~self.causal_mask, float("-inf"))
+    chunk_mask = torch.exp(decay)
 
     # compute the intra chunk attention.
     qk = einsum(q, k, "... chunk_size_q d, ... chunk_size_k d -> ... chunk_size_q chunk_size_k")
@@ -1011,7 +1016,7 @@ class HeadwiseGatedLinearAttention(nn.Module):
     inter_chunk_attention = torch.stack(inter_chunk_attention_list, dim=2)
     final_attention = intra_attention + inter_chunk_attention
     final_attention = rearrange(final_attention, "batch num_heads num_chunk chunk_size d_head -> batch (num_chunk chunk_size) (num_heads d_head)")
-    return self.o_proj(final_attention)
+    return self.o_proj(self.rms_norm(final_attention))
 
 
   def reset_state(self) -> None:
@@ -1052,7 +1057,7 @@ class HeadwiseGatedLinearAttention(nn.Module):
     self.state = self.state * decay + einsum(k, v, "batch num_heads d_k, batch num_heads d_v -> batch num_heads d_k d_v")
     attention = einsum(q, self.state, "batch num_heads d_heads, batch num_heads d_heads d_v -> batch num_heads d_v")
     attention = rearrange(attention, "batch num_heads d_v -> batch (num_heads d_v)").unsqueeze(1)
-    return self.o_proj(attention)
+    return self.o_proj(self.rms_norm(attention))
 
 
 class TransformerLinearGateAttentionBlock(nn.Module):
