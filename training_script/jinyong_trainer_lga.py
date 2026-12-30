@@ -19,10 +19,13 @@ Assume the 20 token -> 1 param, we need 800,000 size model
 Assume we use 8 layers, then we need d_model 512
 Then d_ff = d_model * 8 / 3 = 1024
 The approx each layer we have:
-  Qkvo: 512x512x4 = 1,048,576
-  ffl: 512x1024x2 = 1,048,576
-  total = 2,097,152
-total we have 2M*8=16M
+  Qkvo: 256x256x4 = 262,144
+  ffl: 256x1024x3 = 786,432
+  total = 1,048,576
+total we have 1M*8=8M
+context_length = 512 batch size = 64
+then 1 epoh is 15,000,000 / 512/64 = 450 steps
+4 epoh is 1800 steps
 """
 
 def parse_args():
@@ -30,7 +33,7 @@ def parse_args():
     # 模型架构超参数
     parser.add_argument("--vocab_size", type=int, default=5000, help="词表大小 (微型测试设为 256)")
     parser.add_argument("--context_length", type=int, default=256, help="序列长度")
-    parser.add_argument("--d_model", type=int, default=512, help="隐藏层维度")
+    parser.add_argument("--d_model", type=int, default=256, help="隐藏层维度")
     parser.add_argument("--num_layers", type=int, default=8, help="Transformer 层数")
     parser.add_argument("--num_heads", type=int, default=4, help="注意力头数")
     parser.add_argument("--d_ff", type=int, default=1024, help="FFN 中间层维度")
@@ -42,7 +45,7 @@ def parse_args():
 
     # 优化器与训练超参数
     parser.add_argument("--batch_size", type=int, default=64, help="Batch Size")
-    parser.add_argument("--max_iters", type=int, default=4000, help="总训练迭代步数")
+    parser.add_argument("--max_iters", type=int, default=2400, help="总训练迭代步数")
     parser.add_argument("--lr", type=float, default=5e-4, help="最高学习率")
     parser.add_argument("--min_lr", type=float, default=1e-5, help="余弦退火最小学习率")
     parser.add_argument("--warmup_iters", type=int, default=200, help="预热步数")

@@ -387,10 +387,9 @@ class PositionwiseSwiGLUFFWithMoE(nn.Module):
         d_model, num_expertise, device=device, dtype=dtype)
 
     # Init the expertise network
-    d_ff_per_head = math.ceil(d_ff / num_expertise)
     self.expertise = nn.ModuleList([
         PositionwiseSwiGLUFF(
-            d_model, d_ff_per_head, device, dtype)
+            d_model, d_ff, device, dtype)
          for i in range(num_expertise)])
 
 
