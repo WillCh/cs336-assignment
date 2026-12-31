@@ -219,6 +219,10 @@ def _top_p_sampling(logits: torch.Tensor, p: float) -> torch.Tensor:
     # 1. 拷贝一份 logits 避免原地污染
     logits = logits.clone()
 
+    # 📌 防守性保障：如果传入了 [1, vocab_size]，降为 1D [vocab_size]
+    if logits.dim() > 1:
+      logits = logits.squeeze(0)
+
     # 2. 降序排列 (从大到小)
     sorted_logits, sorted_indices = torch.sort(logits, descending=True)
 
@@ -383,6 +387,9 @@ def sample_next_token(
   next_token_logits: Float[Tensor, "vocab_size"], 
   temp: float,
   top_p_threshold: float) -> int:
+  if next_token_logits.dim() > 1:
+    next_token_logits = next_token_logits.squeeze(0)
+
   if temp > 0:
     next_token_logits = next_token_logits / max(temp, 1e-5)
     # 5. get the likelihood
@@ -394,7 +401,7 @@ def sample_next_token(
   else:
     # temp == 0 Greedy Search
     sample_idx = torch.argmax(next_token_logits, dim=-1)
-  return sample_idx.item
+  return sample_idx.item()
 
   
 
@@ -428,15 +435,11 @@ def lga_moe_decoding_with_kv_cache(
 
   curr_pos = len(prompt_ids)
 
-  model.set_training_mode()  # use training mode to make the tensor computing
+  model.set_inference_mode()  # use training mode to make the tensor computing
   
   with torch.no_grad():
     prefill_logits = model.prefill(input_ids)  # [1, seq_len, vocab_size]
     next_token_logits = prefill_logits[:, -1, :]  # get the last token prediction
-
-
-  # 切换到单步递推模式
-  model.set_inference_mode()
 
   next_token = sample_next_token(next_token_logits, temp, top_p_threshold)
   generated_tokens = [next_token]
