@@ -82,7 +82,7 @@ class AdamW(torch.optim.Optimizer):
           continue
         state = self.state[p] # Get state associated with p.
         # Apply weight decay
-        p.data = (1.0 - lr * weight_decay) * p.data
+        p.data.mul_(1.0 - lr * weight_decay)
 
         grad = p.grad.data # Get the gradient of loss with respect to p.
         # Compute the first order moment
@@ -98,7 +98,7 @@ class AdamW(torch.optim.Optimizer):
         # Compute the revise weights
         t = state.get("t", 1)
         alpha = lr * math.sqrt(1.0 - math.pow(beta_2, t)) / (1.0 - math.pow(beta_1, t))
-        p.data -= alpha * m / (torch.sqrt(v) + eps)
+        p.data.addcdiv_(m, torch.sqrt(v) + eps, value=-alpha)
         state["t"] = t + 1 # Increment iteration number.
 
 
@@ -127,12 +127,12 @@ class CosineLRScheduler(LRScheduler):
         return [base_lr * scale for base_lr in self.base_lrs]
 
     # 大于最大步数，锁定最小学习率
-    if current_step >= self.T_max:
+    if current_step >= self.T_c:
         return [self.lr_min for _ in self.base_lrs]
 
     # 标准 Cosine 退火区间
     decay_steps = current_step - self.T_w
-    total_decay_steps = self.T_max - self.T_w
+    total_decay_steps = self.T_c - self.T_w
 
     new_lrs = []
     cos_scale = 0.5 * (1.0 + math.cos(math.pi * decay_steps / total_decay_steps))

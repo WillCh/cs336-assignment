@@ -379,6 +379,74 @@ def decoding_with_kv_cache(
   return decoder.decode(output_vocab_ids)
 
 
+def lga_moe_decoding_with_kv_cache(
+    prompt: str, 
+    max_token: int, 
+    temp: float, 
+    model: torch.nn.Module, 
+    decoder: BPETokenlizer,
+    stop_sequence:str ="\n\n",
+    top_p_threshold:float=-1) -> str:
+  """Decoder for the Linear gated attention with MOE and KV cache
+  """
+  # to make the layers in the model in the inference status
+  model.eval()
+  device = next(model.parameters()).device
+  context_length = getattr(model, "max_token_len", 256)
+  # Extend the model max token size if the input max_token is larger than default.
+  if max_token > context_length:
+    model.extend_max_seq_len(max_token, device)
+    context_length = max_token
+
+  # Set model as inference status
+  model.set_inference_mode()
+
+  # 1. encode Prompt and convert to PyTorch Tensor: [1, seq_len]
+  prompt_ids = decoder.encode(prompt)
+  curr_ids = torch.tensor([prompt_ids], dtype=torch.long, device=device)
+
+  output_vocab_ids = []
+
+  curr_pos = len(prompt_ids)
+  for _ in range(max_token):
+    if curr_pos >= context_length:
+      print(f"decoding stops because the current pos is above max context length {context_length}")
+      break
+    # 2. cut the inference context window if the total length > context_length
+    cond_ids = curr_ids if curr_ids.size(1) <= context_length else curr_ids[:, -context_length:]
+
+    # 3. get Logits: [1, seq_len, vocab_size]
+    logit_output, _ = model(cond_ids)
+
+    # 4. get the last inference position's Logit: [vocab_size]
+    next_token_logits = logit_output[0, -1, :]
+
+    if temp > 0:
+        next_token_logits = next_token_logits / max(temp, 1e-5)
+        # 5. get the likelihood
+        if top_p_threshold > 0:
+          probs = _top_p_sampling(next_token_logits, top_p_threshold)
+        else:
+          probs = softmax(next_token_logits, dim=-1)
+        sample_idx = torch.multinomial(probs, num_samples=1)
+    else:
+        # temp == 0 Greedy Search
+        sample_idx = torch.argmax(next_token_logits, dim=-1)
+
+    token_id = sample_idx.item()
+    output_vocab_ids.append(token_id)
+
+    # 6. check whehter we should stop
+    if decoder.decode([token_id]) == stop_sequence:
+        break
+
+    # 7. put the inference results back to inference input
+    next_token_tensor = sample_idx.view(1, 1)
+    curr_ids = torch.tensor([[token_id]], dtype=torch.long, device=device)
+    curr_pos += 1
+  return decoder.decode(output_vocab_ids)
+
+
 def save_tokenizer(
     tokenizer: BPETokenlizer,
     out: str | os.PathLike | BinaryIO | IO[bytes]):

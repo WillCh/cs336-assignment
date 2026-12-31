@@ -126,7 +126,7 @@ class PositionwiseSwiGLUFF(nn.Module):
 
   def forward(self, x: torch.Tensor) -> torch.Tensor:
     gate_input = einsum(x, self.weight_1, "... d_model, d_ff d_model -> ... d_ff")
-    silu = gate_input / (1 + torch.exp(-1.0 * gate_input))
+    silu = F.silu(gate_input)
     signal_input = einsum(x, self.weight_3, "... d_model, d_ff d_model -> ... d_ff")
     gate_output = einsum(silu, signal_input, "... d_ff, ... d_ff -> ... d_ff")
     return einsum(gate_output, self.weight_2, "... d_ff, d_model d_ff -> ... d_model")
@@ -180,7 +180,7 @@ class RotaryPositionalEmbedding(nn.Module):
     rotation_angle = einsum(
         position_idx, inv_theta, "max_seq_len, dk_2 -> max_seq_len dk_2")
     self.cos_cached = rotation_angle.cos()
-    self.sin_cached = rotation_angle.cos()
+    self.sin_cached = rotation_angle.sin()
 
 
   def forward(self, x: torch.Tensor, token_positions: torch.Tensor) -> torch.Tensor:
