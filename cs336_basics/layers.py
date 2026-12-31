@@ -1107,12 +1107,39 @@ class TransformerLinearGateAttentionBlock(nn.Module):
     return x + res, aux_loss
 
   def prefill(self, x: torch.Tensor) -> torch.Tensor:
-    normed = self.rms_norm_attention(x)
-    attn_out = self.linear_gated_multi_heads_attention.chunk_forward(
-      normed, save_final_state=True)
-    x = x + attn_out
-    ff_out, _ = self.swi_glu_ff_moe(self.rms_norm_ff(x))
-    return x + ff_out
+    """we need to cut the input tensor by time of chunk size
+    """
+    batch_size, seq_len, _ = x.shape
+    c = self.chunk_size
+    num_full_chunks = seq_len // c
+    tail_len = seq_len % c
+
+    out_chunks = []
+
+    # 1. use chunk matrix operation to get the full chunk attention
+    if num_full_chunks > 0:
+      full_len = num_full_chunks * c
+      x_main = x[:, :full_len, :]
+      out_main = self.chunk_forward(x_main, save_final_state=True)
+      out_chunks.append(out_main)
+    else:
+      self.reset_state()
+
+    # 2. use lstm forward to handle residules
+    if tail_len > 0:
+      x_tail = x[:, -tail_len:, :]
+      tail_outputs = []
+
+      for t in range(tail_len):
+        x_t = x_tail[:, t:t+1, :]
+        out_t = self.lstm_forward(x_t)
+        tail_outputs.append(out_t)
+
+      out_tail = torch.cat(tail_outputs, dim=1)
+      out_chunks.append(out_tail)
+
+    # 3. output the whole
+    return torch.cat(out_chunks, dim=1)
 
 
 class TransformerLMWithLgaMoe(nn.Module):
