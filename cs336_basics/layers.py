@@ -282,8 +282,6 @@ class MultiHeadSelfAttention(nn.Module):
     # 3. reset the kv cache
     self.reset_kv_cache()
 
-
-
   def forward(
       self, x: Float[Tensor, " ... seq_len d_model"],
       token_positions: Float[Tensor, " ... seq_len"] | None=None
@@ -309,8 +307,8 @@ class MultiHeadSelfAttention(nn.Module):
     attention_res = []
 
     if self.conduct_kv_cache and self.k_cache is None:
-            self.k_cache = [None] * self.num_heads
-            self.v_cache = [None] * self.num_heads
+      self.k_cache = [None] * self.num_heads
+      self.v_cache = [None] * self.num_heads
 
     for i in range(self.num_heads):
       q_i = q_proj[..., (i * self.d_k) : ((i + 1) * self.d_k)]
@@ -917,11 +915,13 @@ class HeadwiseGatedLinearAttention(nn.Module):
     self.apply_chunk_forward = apply_chunk_forward
 
   def chunk_forward(
-      self, x: Float[Tensor, "batch seq_len d_model"]
+      self, x: Float[Tensor, "batch seq_len d_model"],
+      save_final_state: bool = False
       ) -> Float[Tensor, "batch seq_len d_model"]:
     """Compute the forward chunk by chunk, inside each chunk, we computes the
     decay mask matrix, and apply attention. Across the chunk, we pass the state
     to the next chunk as the initial state.
+    if save_final_state, we store the final state Bxdxd tensor in memory.
     """
     batch_size, seq_len, _ = x.shape
     assert seq_len % self.chunk_size == 0
@@ -1010,6 +1010,8 @@ class HeadwiseGatedLinearAttention(nn.Module):
       # we iterate to get the next state at beginning of current chunk
       state_at_beginning_chunk = state_at_beginning_chunk * end_chunk_decay_rate[:, :, i].unsqueeze(-1).unsqueeze(-1) + delta_S[:, :, i]
 
+    if save_final_state:
+      self.state = state_at_beginning_chunk.detach().clone()
     # Step 3: stack the inter_chunk_attention as tensor and sum with intra_chunk_attention
     # shape is batch num_heads num_chunk chunk_size d_head
     inter_chunk_attention = torch.stack(inter_chunk_attention_list, dim=2)
@@ -1092,7 +1094,6 @@ class TransformerLinearGateAttentionBlock(nn.Module):
   def set_inference_state(self, conduct_inference:bool):
     self.linear_gated_multi_heads_attention.set_apply_chunk_forward(
         not conduct_inference)
-    self.linear_gated_multi_heads_attention.reset_state()
   
   def reset_state(self):
     self.linear_gated_multi_heads_attention.reset_state()
@@ -1104,6 +1105,14 @@ class TransformerLinearGateAttentionBlock(nn.Module):
         self.rms_norm_attention(in_features))
     res, aux_loss = self.swi_glu_ff_moe(self.rms_norm_ff(x))
     return x + res, aux_loss
+
+  def prefill(self, x: torch.Tensor) -> torch.Tensor:
+    normed = self.rms_norm_attention(x)
+    attn_out = self.linear_gated_multi_heads_attention.chunk_forward(
+      normed, save_final_state=True)
+    x = x + attn_out
+    ff_out, _ = self.swi_glu_ff_moe(self.rms_norm_ff(x))
+    return x + ff_out
 
 
 class TransformerLMWithLgaMoe(nn.Module):
@@ -1209,3 +1218,15 @@ class TransformerLMWithLgaMoe(nn.Module):
     x = self.output_projection(x)
     # x shape is [batch_size seq_len vocab_size]
     return x, aux_loss_total
+
+  def prefill(self, in_indices: torch.Tensor) -> torch.Tensor:
+    """prefill the whole Prompt and build KV Cache and LGA State"""
+    x = self.embedding(in_indices)
+    for block in self.transformer_blocks:
+        if isinstance(block, TransformerLinearGateAttentionBlock):
+            x = block.prefill(x)
+        else:
+            # Full Attention Block: 一次性并行跑完整序列，建好初始的 k_cache 和 v_cache
+            x, _ = block(x)
+    x = self.output_norm(x)
+    return self.output_projection(x)

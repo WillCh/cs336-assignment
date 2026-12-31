@@ -379,6 +379,25 @@ def decoding_with_kv_cache(
   return decoder.decode(output_vocab_ids)
 
 
+def sample_next_toke(
+  next_token_logits: Float[Tensor, "vocab_size"], 
+  temp: float,
+  top_p_threshold: float) -> int:
+  if temp > 0:
+    next_token_logits = next_token_logits / max(temp, 1e-5)
+    # 5. get the likelihood
+    if top_p_threshold > 0:
+      probs = _top_p_sampling(next_token_logits, top_p_threshold)
+    else:
+      probs = softmax(next_token_logits, dim=-1)
+    sample_idx = torch.multinomial(probs, num_samples=1)
+  else:
+    # temp == 0 Greedy Search
+    sample_idx = torch.argmax(next_token_logits, dim=-1)
+  return sample_idx.item
+
+  
+
 def lga_moe_decoding_with_kv_cache(
     prompt: str, 
     max_token: int, 
@@ -403,48 +422,46 @@ def lga_moe_decoding_with_kv_cache(
 
   # 1. encode Prompt and convert to PyTorch Tensor: [1, seq_len]
   prompt_ids = decoder.encode(prompt)
-  curr_ids = torch.tensor([prompt_ids], dtype=torch.long, device=device)
+  input_ids = torch.tensor([prompt_ids], dtype=torch.long, device=device)
 
   output_vocab_ids = []
 
   curr_pos = len(prompt_ids)
-  for _ in range(max_token):
-    if curr_pos >= context_length:
-      print(f"decoding stops because the current pos is above max context length {context_length}")
-      break
-    # 2. cut the inference context window if the total length > context_length
-    cond_ids = curr_ids if curr_ids.size(1) <= context_length else curr_ids[:, -context_length:]
 
-    # 3. get Logits: [1, seq_len, vocab_size]
-    logit_output, _ = model(cond_ids)
+  model.set_training_mode()  # use training mode to make the tensor computing
+  
+  with torch.no_grad():
+    prefill_logits = model.prefill(input_ids)  # [1, seq_len, vocab_size]
+    next_token_logits = prefill_logits[:, -1, :]  # get the last token prediction
 
-    # 4. get the last inference position's Logit: [vocab_size]
-    next_token_logits = logit_output[0, -1, :]
 
-    if temp > 0:
-        next_token_logits = next_token_logits / max(temp, 1e-5)
-        # 5. get the likelihood
-        if top_p_threshold > 0:
-          probs = _top_p_sampling(next_token_logits, top_p_threshold)
-        else:
-          probs = softmax(next_token_logits, dim=-1)
-        sample_idx = torch.multinomial(probs, num_samples=1)
-    else:
-        # temp == 0 Greedy Search
-        sample_idx = torch.argmax(next_token_logits, dim=-1)
+  # 切换到单步递推模式
+  model.set_inference_mode()
 
-    token_id = sample_idx.item()
-    output_vocab_ids.append(token_id)
+  next_token = sample_next_token(next_token_logits, temp, top_p_threshold)
+  generated_tokens = [next_token]
 
-    # 6. check whehter we should stop
-    if decoder.decode([token_id]) == stop_sequence:
+  # 3. 【阶段二：Decode 阶段】逐词单步快速迭代
+  curr_token = torch.tensor([[next_token]], dtype=torch.long, device=device)
+  with torch.no_grad():
+    for _ in range(max_token - 1):
+      # 只有单个 Token [1, 1] 参与前向
+      # LGA 使用 lstm_forward 从已有状态更新；Full Attention 从已有 KV Cache 增量追加
+      logits, _ = model(curr_token)
+      next_token_logits = logits[:, -1, :]
+
+      next_token = sample_next_token(next_token_logits, temp, top_p_threshold)
+      generated_tokens.append(next_token)
+
+      # 检查停止符
+      decoded_text = decoder.decode(generated_tokens)
+      if stop_sequence and stop_sequence in decoded_text:
         break
 
-    # 7. put the inference results back to inference input
-    next_token_tensor = sample_idx.view(1, 1)
-    curr_ids = torch.tensor([[token_id]], dtype=torch.long, device=device)
-    curr_pos += 1
-  return decoder.decode(output_vocab_ids)
+      curr_token = torch.tensor([[next_token]], dtype=torch.long, device=device)
+
+  full_output = prompt + decoder.decode(generated_tokens)
+  return full_output
 
 
 def save_tokenizer(
