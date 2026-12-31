@@ -379,7 +379,7 @@ def decoding_with_kv_cache(
   return decoder.decode(output_vocab_ids)
 
 
-def sample_next_toke(
+def sample_next_token(
   next_token_logits: Float[Tensor, "vocab_size"], 
   temp: float,
   top_p_threshold: float) -> int:
