@@ -434,8 +434,6 @@ def lga_moe_decoding_with_kv_cache(
   output_vocab_ids = []
 
   curr_pos = len(prompt_ids)
-
-  model.set_inference_mode()  # use training mode to make the tensor computing
   
   with torch.no_grad():
     prefill_logits = model.prefill(input_ids)  # [1, seq_len, vocab_size]
@@ -447,7 +445,7 @@ def lga_moe_decoding_with_kv_cache(
   # 3. 【阶段二：Decode 阶段】逐词单步快速迭代
   curr_token = torch.tensor([[next_token]], dtype=torch.long, device=device)
   with torch.no_grad():
-    for _ in range(max_token - 1):
+    for _ in range(max_token - len(prompt_ids)):
       # 只有单个 Token [1, 1] 参与前向
       # LGA 使用 lstm_forward 从已有状态更新；Full Attention 从已有 KV Cache 增量追加
       logits, _ = model(curr_token)
